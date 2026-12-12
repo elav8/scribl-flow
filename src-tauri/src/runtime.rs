@@ -83,6 +83,21 @@ fn emit(app: &AppHandle, id: Id, action: &str) {
 static DESKTOP: AtomicU64 = AtomicU64::new(0);
 static HOST: OnceLock<AppHandle> = OnceLock::new();
 
+// Recheck after querying the OS provider, directly before the single native
+// paste attempt. An unresponsive provider must not extend the paste window.
+pub extern "C" fn can_paste(id: Id) -> bool {
+    let Some(shared) = HOST.get().and_then(|app| app.try_state::<Shared>()) else {
+        return false;
+    };
+    let Ok(state) = shared.try_lock() else {
+        return false;
+    };
+    state.config.prefs.paste
+        && state
+            .session
+            .can_paste(id, DESKTOP.load(Ordering::SeqCst), Instant::now())
+}
+
 pub extern "C" fn interrupted() {
     DESKTOP.fetch_add(1, Ordering::SeqCst);
     if let Some(app) = HOST.get() {
@@ -121,6 +136,7 @@ pub fn initialize(app: &AppHandle) {
 }
 
 pub fn show_settings(app: &AppHandle) {
+    lock(app).session.revoke_paste();
     if let Some(id) = lock_current(app) {
         cancel(app, id, false);
     }
@@ -170,6 +186,7 @@ pub fn configure(app: AppHandle, window: WebviewWindow, patch: Patch) -> Cmd<Set
     }
     let previous = state.config.bound;
     let result = state.config.change(&app, patch)?;
+    state.session.revoke_paste();
     if state.config.bound != previous {
         state.session.release();
     }
@@ -516,6 +533,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             return Err(error);
         }
     };
+    let copied = Instant::now();
     if let Some(start) = sheet.finishing {
         timing("finish to clipboard", start);
     }
@@ -523,26 +541,17 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
     let _ = window.hide();
     let binding = {
         let mut state = lock(&app);
-        state.session.complete(id);
+        state.session.complete(id, sheet.desktop, copied);
         state.config.prefs.shortcut.clone()
     };
     if let Some(draft) = sheet.draft {
         // Shortcut modifiers can outlive the trigger key. Wait briefly for their
         // release and for focus to return. Never replay paste after a new sketch.
         thread::spawn(move || {
-            let copied = Instant::now();
-            let deadline = copied + Duration::from_millis(280);
             let mut restored = false;
             loop {
                 thread::sleep(Duration::from_millis(12));
-                let eligible = {
-                    let state = lock(&app);
-                    sheet.desktop == DESKTOP.load(Ordering::SeqCst)
-                        && state.session.latest_completed(id)
-                        && state.config.prefs.paste
-                        && state.config.prefs.shortcut == binding
-                };
-                if Instant::now() >= deadline || !eligible {
+                if !can_paste(id) {
                     timing("delivery expired", copied);
                     break;
                 }
@@ -565,7 +574,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
                     continue;
                 }
                 // No retry after the identity check or any native paste attempt.
-                let posted = platform::paste(&draft, sequence, &binding);
+                let posted = platform::paste(&draft, sequence, &binding, id);
                 timing(
                     if posted {
                         "paste posted"

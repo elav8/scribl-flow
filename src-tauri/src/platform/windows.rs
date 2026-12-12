@@ -295,8 +295,8 @@ pub fn released(binding: &str) -> bool {
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(key.0.into()) < 0 })
 }
-pub fn paste(draft: &Draft, sequence: u64, binding: &str) -> bool {
-    windows_focus::paste_if_unchanged(draft, sequence as u32, binding)
+pub fn paste(draft: &Draft, sequence: u64, binding: &str, id: u64) -> bool {
+    windows_focus::paste_if_unchanged(draft, sequence as u32, binding, id)
 }
 
 // Prepare the PNG and bitmap before opening or replacing the user's clipboard.

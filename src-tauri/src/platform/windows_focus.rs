@@ -317,13 +317,14 @@ fn ready(draft: &Draft, sequence: u32, binding: &str) -> bool {
     false
 }
 
-pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str) -> bool {
+pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str, id: u64) -> bool {
     if !ready(draft, sequence, binding) || current().as_ref() != Some(draft) {
         return false;
     }
     if matches!(draft.control, Control::RichEdit { .. }) {
         // Address only the verified control. Never redirect to another foreground window.
         return ready(draft, sequence, binding)
+            && crate::runtime::can_paste(id)
             && message(HWND(draft.focus as *mut _), WM_PASTE).is_some();
     }
     let key = |w_vk, flags| INPUT {
@@ -342,7 +343,9 @@ pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str) -> bool {
         key(VK_V, KEYEVENTF_KEYUP),
         key(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
-    ready(draft, sequence, binding) && unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == 4 }
+    ready(draft, sequence, binding)
+        && crate::runtime::can_paste(id)
+        && unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == 4 }
 }
 
 #[cfg(test)]

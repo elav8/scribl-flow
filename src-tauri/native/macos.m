@@ -373,7 +373,8 @@ bool sf_released(const char *binding) {
     }
 }
 
-bool sf_paste(void *ptr, uint64_t sequence, const char *binding) {
+bool sf_paste(void *ptr, uint64_t sequence, const char *binding,
+              uint64_t session, bool (*valid)(uint64_t)) {
     @autoreleasepool {
         SFDraft *original = (__bridge SFDraft *)ptr;
         if (!original || !sequence || !sf_released(binding)) return false;
@@ -386,7 +387,7 @@ bool sf_paste(void *ptr, uint64_t sequence, const char *binding) {
             CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
             CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
             if (down && up && sameFocus(original) && sf_foreground() == original.pid && sf_released(binding) &&
-                NSPasteboard.generalPasteboard.changeCount == (NSInteger)sequence) {
+                NSPasteboard.generalPasteboard.changeCount == (NSInteger)sequence && valid(session)) {
                 CGEventSetFlags(down, kCGEventFlagMaskCommand);
                 CGEventSetFlags(up, kCGEventFlagMaskCommand);
                 CGEventPostToPid(original.pid, down);
