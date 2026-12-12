@@ -58,7 +58,12 @@ async function inspect(page: Page) {
       if (rgb === 0x232d5a) counts.screen++
       if (rgb === 0x337fea) counts.guide++
     }
-    return { w, h, counts, box, copies: window.testApp.outputs.length }
+    // Anti-aliasing on the perimeter varies by browser. Check the full
+    // centerline separately for horizontal strokes, including every gap.
+    const middle = c.getImageData(0, Math.floor(h / 2), w, 1).data
+    const centerRed = Array.from({length: w}, (_, i) =>
+      middle[i*4]! > 205 && middle[i*4+1]! < 110 && middle[i*4+2]! < 85)
+    return { w, h, counts, box, centerRed, copies: window.testApp.outputs.length }
   })
 }
 
@@ -104,6 +109,25 @@ test('screen and blank switch reversibly while preserving marks and crop context
   expect(counts.red).toBeGreaterThan(20)
   expect(counts.blue).toBeGreaterThan(2500)
   expect(counts.white).toBeGreaterThan(9000)
+})
+
+test('a captured Mac drag with a zero button mask keeps its full path until pointerup', async ({page}) => {
+  await setup(page)
+  // A macOS WebKit drag can report a zero buttons mask from down through
+  // release. Keep the native pointer lifecycle and reproduce just that mask.
+  await page.locator('#ink').evaluate(canvas => {
+    for (const name of ['pointerdown', 'pointermove']) {
+      canvas.addEventListener(name, event => {
+        Object.defineProperty(event, 'buttons', { value: 0 })
+      }, {capture:true})
+    }
+  })
+  await drag(page, 140, 210, 320, 210)
+  await page.mouse.move(550, 290)
+  await finish(page)
+  const {w,h,centerRed} = await inspect(page)
+  expect([w,h]).toEqual([232,52])
+  expect(centerRed.slice(26,206)).toEqual(Array(180).fill(true))
 })
 
 test('a drag that began just before activation draws from the first observed point', async ({ page }) => {

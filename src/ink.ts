@@ -42,7 +42,7 @@ function render(ctx: CanvasRenderingContext2D, path: Stroke, start: number, end:
 export class Paper {
   readonly ctx: CanvasRenderingContext2D
   readonly strokes: Stroke[] = []
-  private active: { pointer: number; path: Stroke; rendered: number } | null = null
+  private active: { pointer: number; path: Stroke; rendered: number; zeroMask: boolean } | null = null
   private frame = 0
   private recoverDrag = false
   private sx = 1
@@ -65,7 +65,10 @@ export class Paper {
       const pen = this.pen()
       const path = { color: pen.color, size: pen.size, points: [] }
       this.strokes.push(path)
-      this.active = { pointer: e.pointerId, path, rendered: 0 }
+      // Some Mac input sources report buttons=0 even on pointerdown.
+      // Trust only an explicit down with capture for that kind of drag.
+      const zeroMask = this.mac && e.type === 'pointerdown' && e.buttons === 0 && canvas.hasPointerCapture(e.pointerId)
+      this.active = { pointer: e.pointerId, path, rendered: 0, zeroMask }
       for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
       this.flush(false)
@@ -89,7 +92,11 @@ export class Paper {
         }
       }
       if (this.active?.pointer !== e.pointerId) return
-      if (e.buttons === 0) { this.seal(); return }
+      if (e.buttons !== 0) this.active.zeroMask = false
+      else if (!this.active.zeroMask || !canvas.hasPointerCapture(e.pointerId)) {
+        this.seal()
+        return
+      }
       for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
       if (!this.frame) this.frame = requestAnimationFrame(() => this.flush(false))
