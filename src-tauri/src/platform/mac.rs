@@ -17,7 +17,6 @@ unsafe extern "C" {
     fn sf_copy_png(bytes: *const u8, size: usize) -> u64;
     fn sf_draft(pid: i32) -> *mut c_void;
     fn sf_release_draft(ptr: *mut c_void);
-    fn sf_modifiers() -> u32;
     fn sf_released(binding: *const std::ffi::c_char) -> bool;
     fn sf_paste(ptr: *mut c_void, sequence: u64, binding: *const std::ffi::c_char) -> bool;
 }
@@ -82,9 +81,6 @@ pub fn foreground() -> Origin {
 }
 pub fn restore(pid: Origin) {
     unsafe { sf_restore(pid) }
-}
-pub fn modifiers() -> u32 {
-    unsafe { sf_modifiers() }
 }
 
 pub struct Draft(NonNull<c_void>);

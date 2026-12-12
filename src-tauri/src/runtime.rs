@@ -16,7 +16,7 @@ use tauri::{
     ipc::{InvokeBody, Request, Response},
     AppHandle, Emitter, Manager, WebviewWindow,
 };
-use tauri_plugin_global_shortcut::{Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 type Cmd<T = ()> = Result<T, &'static str>;
 
@@ -50,7 +50,6 @@ pub struct Runtime {
     recording: bool,
     ready: bool,
     pending_draw: bool,
-    press_epoch: u64,
 }
 
 pub type Shared = Mutex<Runtime>;
@@ -90,11 +89,16 @@ pub extern "C" fn interrupted() {
         // Never lock the runtime or manipulate windows inside a native callback.
         tauri::async_runtime::spawn(async move {
             main_thread(app, |app| {
-                let stale = lock(app)
-                    .sheet
-                    .as_ref()
-                    .filter(|s| s.desktop != DESKTOP.load(Ordering::SeqCst))
-                    .map(|s| s.id);
+                let stale = {
+                    let mut state = lock(app);
+                    // Sleep can swallow the original key-up.
+                    state.session.release();
+                    state
+                        .sheet
+                        .as_ref()
+                        .filter(|s| s.desktop != DESKTOP.load(Ordering::SeqCst))
+                        .map(|s| s.id)
+                };
                 if let Some(id) = stale {
                     cancel(app, id, false);
                 }
@@ -167,8 +171,7 @@ pub fn configure(app: AppHandle, window: WebviewWindow, patch: Patch) -> Cmd<Set
     let previous = state.config.bound;
     let result = state.config.change(&app, patch)?;
     if state.config.bound != previous {
-        state.session.binding_changed();
-        state.press_epoch = state.press_epoch.wrapping_add(1);
+        state.session.release();
     }
     Ok(result)
 }
@@ -266,7 +269,7 @@ fn frame(screen: Display) -> mpsc::Receiver<Frame> {
     receiver
 }
 
-fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
+fn begin(app: &AppHandle, id: Id) -> Cmd {
     let started = Instant::now();
     let desktop = DESKTOP.load(Ordering::SeqCst);
     let screen = platform::display()?;
@@ -320,7 +323,7 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     });
     app.emit_to("overlay", "gesture", json!({
         "action":"start", "id":id, "width":screen.width, "height":screen.height, "scale":screen.scale,
-        "draw":draw, "prefs":prefs, "mac":cfg!(target_os="macos"), "blank":false
+        "prefs":prefs, "mac":cfg!(target_os="macos"), "blank":false
     })).map_err(|_| "renderer unavailable")?;
     Ok(())
 }
@@ -362,7 +365,7 @@ pub fn start_drawing(app: &AppHandle) {
         state.session.draw()
     };
     if let Some(id) = id {
-        if begin(app, id, true).is_err() {
+        if begin(app, id).is_err() {
             cancel(app, id, true);
         }
     }
@@ -371,11 +374,10 @@ pub fn start_drawing(app: &AppHandle) {
 fn effect(app: &AppHandle, event: Option<Effect>) {
     match event {
         Some(Effect::Start(id)) => {
-            if begin(app, id, false).is_err() {
+            if begin(app, id).is_err() {
                 cancel(app, id, true);
             }
         }
-        Some(Effect::Draw(id)) => emit(app, id, "draw"),
         Some(Effect::Finish(id)) => {
             let Some(attempt) = lock(app).session.export_attempt(id) else {
                 return;
@@ -399,72 +401,15 @@ fn effect(app: &AppHandle, event: Option<Effect>) {
     }
 }
 
-fn modifier_mask(key: Shortcut) -> u32 {
-    [
-        Modifiers::CONTROL,
-        Modifiers::SHIFT,
-        Modifiers::ALT,
-        Modifiers::SUPER,
-    ]
-    .iter()
-    .enumerate()
-    .fold(0, |mask, (i, flag)| {
-        mask | (u32::from(key.mods.contains(*flag)) << i)
-    })
-}
-
-fn watch_chord(app: &AppHandle, epoch: u64, key: Shortcut) {
-    let mask = modifier_mask(key);
-    let app = app.clone();
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(12));
-        let state = lock(&app);
-        if state.press_epoch != epoch {
-            return;
-        }
-        // Windows sends key-down alone. Sample the trigger as well as the
-        // modifiers so a Space-first release isn't rounded up to a long hold.
-        #[cfg(windows)]
-        let trigger_up = !platform::trigger_down(&state.config.prefs.shortcut);
-        #[cfg(target_os = "macos")]
-        let trigger_up = false; // Carbon reports key-up directly.
-        drop(state);
-        if trigger_up || platform::modifiers() & mask != mask {
-            let now = Instant::now();
-            main_thread(&app, move |app| release(app, epoch, now));
-            return;
-        }
-    });
-}
-
-fn release(app: &AppHandle, epoch: u64, at: Instant) {
-    let next = {
-        let mut state = lock(app);
-        if epoch != state.press_epoch {
-            return;
-        }
-        state.press_epoch = state.press_epoch.wrapping_add(1);
-        state.session.release(at)
-    };
-    effect(app, next);
-}
-
 pub fn shortcut(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
     let key = *key;
-    let now = Instant::now();
     main_thread(app, move |app| {
         let mut state = lock(app);
         if state.config.bound != Some(key) || !state.ready {
             return;
         }
         if event == ShortcutState::Released {
-            #[cfg(windows)]
-            if platform::trigger_down(&state.config.prefs.shortcut) {
-                return; // A delayed callback from the previous press.
-            }
-            let epoch = state.press_epoch;
-            drop(state);
-            release(app, epoch, now);
+            state.session.release();
             return;
         }
         if state.recording {
@@ -473,14 +418,12 @@ pub fn shortcut(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
             let _ = app.emit_to("settings", "same-shortcut", ());
             return;
         }
-        let next = state.session.press(now);
-        if next.is_none() {
-            return;
-        }
-        state.press_epoch = state.press_epoch.wrapping_add(1);
-        let epoch = state.press_epoch;
+        // RegisterHotKey has MOD_NOREPEAT on Windows. Each message is a
+        // distinct press even when a polled release from the last one is late.
+        #[cfg(windows)]
+        state.session.release();
+        let next = state.session.press();
         drop(state);
-        watch_chord(app, epoch, key);
         effect(app, next);
     });
 }
@@ -584,7 +527,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
         state.config.prefs.shortcut.clone()
     };
     if let Some(draft) = sheet.draft {
-        // Hold modifiers can outlive the trigger key. Wait briefly for their
+        // Shortcut modifiers can outlive the trigger key. Wait briefly for their
         // release and for focus to return. Never replay paste after a new sketch.
         thread::spawn(move || {
             let copied = Instant::now();

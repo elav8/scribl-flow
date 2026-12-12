@@ -1,13 +1,9 @@
 //! The OS and webview are asynchronous. Only the active generation can finish.
-use std::time::{Duration, Instant};
-
-pub const HOLD: Duration = Duration::from_millis(220);
 pub type Id = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Start(Id),
-    Draw(Id),
     Finish(Id),
 }
 
@@ -15,7 +11,6 @@ pub enum Effect {
 enum Phase {
     #[default]
     Idle,
-    Pressed,
     Drawing,
     Finishing,
     Delivering,
@@ -26,7 +21,7 @@ pub struct Session {
     serial: Id,
     attempt: u64,
     phase: Phase,
-    down: Option<Instant>,
+    down: bool,
 }
 
 impl Session {
@@ -34,45 +29,27 @@ impl Session {
         (self.phase != Phase::Idle).then_some(self.serial)
     }
 
-    pub fn press(&mut self, now: Instant) -> Option<Effect> {
-        if self.down.is_some() {
-            return None; // key repeat
-        }
-        if !matches!(self.phase, Phase::Idle | Phase::Drawing) {
+    /// Only a fresh press toggles the canvas. Key-up never exports a sketch.
+    pub fn press(&mut self) -> Option<Effect> {
+        if self.down {
             return None;
         }
-        self.down = Some(now);
-        match self.phase {
-            Phase::Idle => {
-                self.serial += 1;
-                self.phase = Phase::Pressed;
-                Some(Effect::Start(self.serial))
-            }
+        let next = match self.phase {
+            Phase::Idle => self.draw().map(Effect::Start),
             Phase::Drawing => self.finish(self.serial),
-            _ => None,
-        }
+            Phase::Finishing | Phase::Delivering => None,
+        };
+        self.down = next.is_some();
+        next
     }
 
-    pub fn binding_changed(&mut self) {
-        self.down = None;
-    }
-
-    pub fn release(&mut self, now: Instant) -> Option<Effect> {
-        let start = self.down.take()?;
-        if self.phase != Phase::Pressed {
-            return None;
-        }
-        if now.saturating_duration_since(start) < HOLD {
-            self.phase = Phase::Drawing;
-            Some(Effect::Draw(self.serial))
-        } else {
-            self.finish(self.serial)
-        }
+    pub fn release(&mut self) {
+        self.down = false;
     }
 
     /// Start Draw Mode from the tray without fabricating a key down.
     pub fn draw(&mut self) -> Option<Id> {
-        if self.phase != Phase::Idle || self.down.is_some() {
+        if self.phase != Phase::Idle || self.down {
             return None;
         }
         self.serial += 1;
@@ -100,7 +77,7 @@ impl Session {
     }
 
     pub fn finish(&mut self, id: Id) -> Option<Effect> {
-        if self.serial != id || !matches!(self.phase, Phase::Drawing | Phase::Pressed) {
+        if self.serial != id || self.phase != Phase::Drawing {
             return None;
         }
         self.attempt = self.attempt.wrapping_add(1);
@@ -150,56 +127,59 @@ mod tests {
     use Effect::*;
 
     #[test]
-    fn a_tap_toggles_and_another_press_finishes_once() {
+    fn each_press_toggles_once_and_repeat_never_finishes() {
         let mut s = Session::default();
-        let now = Instant::now();
-        assert_eq!(s.press(now), Some(Start(1)));
-        assert_eq!(s.press(now), None);
-        assert_eq!(s.release(now + HOLD / 2), Some(Draw(1)));
+        assert_eq!(s.press(), Some(Start(1)));
         assert!(s.drawing());
-        assert_eq!(s.release(now + HOLD), None);
-        assert_eq!(s.press(now + HOLD * 2), Some(Finish(1)));
-        assert_eq!(s.press(now + HOLD * 2), None);
-        assert_eq!(s.release(now + HOLD * 3), None);
+        for _ in 0..100 {
+            assert_eq!(s.press(), None);
+        }
+        s.release();
+        s.release();
+        assert!(s.drawing());
+        assert!(!s.claim(1));
+        assert_eq!(s.press(), Some(Finish(1)));
+        assert_eq!(s.press(), None);
         assert!(s.claim(1));
         assert!(!s.claim(1));
         assert!(!s.cancel(1));
+        assert!(s.complete(1));
+        assert_eq!(s.press(), None);
+        s.release();
+        assert_eq!(s.press(), Some(Start(2)));
+    }
+
+    #[test]
+    fn tray_and_shortcut_share_the_same_canvas() {
+        let mut s = Session::default();
+        assert_eq!(s.draw(), Some(1));
+        assert!(s.drawing());
+        assert_eq!(s.press(), Some(Finish(1)));
+        assert_eq!(s.finish(1), None);
+        s.release();
+        assert!(s.claim(1));
         assert!(s.complete(1));
         assert_eq!(s.current(), None);
     }
 
     #[test]
-    fn hold_starts_immediately_and_release_seals_once() {
-        let mut s = Session::default();
-        let now = Instant::now();
-        assert_eq!(s.press(now), Some(Start(1)));
-        assert!(!s.claim(1));
-        assert_eq!(s.press(now + HOLD * 3), None);
-        assert_eq!(s.release(now + HOLD * 4), Some(Finish(1)));
-        assert_eq!(s.release(now + HOLD * 4), None);
-        assert_eq!(s.finish(1), None);
-        assert!(s.claim(1));
-        assert!(s.complete(1));
-    }
-
-    #[test]
     fn cancel_while_held_ignores_repeats_until_release() {
         let mut s = Session::default();
-        let now = Instant::now();
-        s.press(now);
+        s.press();
         assert!(s.cancel(1));
-        assert_eq!(s.press(now), None);
-        assert_eq!(s.release(now + HOLD), None);
+        assert_eq!(s.press(), None);
+        s.release();
         assert!(!s.claim(1));
-        assert_eq!(s.press(now + HOLD), Some(Start(2)));
+        assert_eq!(s.press(), Some(Start(2)));
     }
 
     #[test]
     fn empty_or_cancelled_export_and_stale_events_cannot_commit() {
         let mut s = Session::default();
-        let now = Instant::now();
-        s.press(now);
-        assert_eq!(s.release(now + HOLD), Some(Finish(1)));
+        s.press();
+        s.release();
+        assert_eq!(s.press(), Some(Finish(1)));
+        s.release();
         assert!(s.cancel(1)); // empty
         assert_eq!(s.draw(), Some(2));
         assert_eq!(s.finish(1), None);
@@ -214,16 +194,15 @@ mod tests {
     #[test]
     fn ignored_press_during_export_cannot_latch_the_next_gesture() {
         let mut session = Session::default();
-        let now = Instant::now();
         assert_eq!(session.draw(), Some(1));
         assert_eq!(session.finish(1), Some(Finish(1)));
-        assert_eq!(session.press(now), None);
+        assert_eq!(session.press(), None);
         assert!(session.claim(1));
-        assert_eq!(session.press(now), None);
+        assert_eq!(session.press(), None);
         assert!(session.complete(1));
-        assert_eq!(session.press(now), Some(Start(2)));
+        assert_eq!(session.press(), Some(Start(2)));
         session.cancel(2);
-        session.binding_changed();
+        session.release();
         assert_eq!(session.draw(), Some(3));
         assert!(!session.latest_completed(1));
     }
@@ -238,7 +217,7 @@ mod tests {
         assert!(s.retry_export(id));
         assert!(s.drawing());
         assert!(s.export_attempt(id).is_none());
-        assert_eq!(s.press(Instant::now()), Some(Finish(id)));
+        assert_eq!(s.press(), Some(Finish(id)));
         assert_ne!(s.export_attempt(id), Some(first));
         assert!(s.claim(id));
         assert!(!s.retry_export(id));

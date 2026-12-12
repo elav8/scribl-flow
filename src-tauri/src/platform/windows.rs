@@ -252,7 +252,7 @@ pub fn restore((handle, pid): Origin) {
     }
 }
 
-pub fn modifiers() -> u32 {
+fn modifiers() -> u32 {
     let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
     u32::from(down(VK_CONTROL))
         | (u32::from(down(VK_SHIFT)) << 1)
@@ -270,7 +270,7 @@ pub fn draft(origin: Origin) -> Option<Draft> {
 pub fn app_or_unfocused(origin: Origin) -> bool {
     origin.0 == 0 || origin.1 == std::process::id()
 }
-pub fn trigger_down(binding: &str) -> bool {
+fn trigger_down(binding: &str) -> bool {
     let trigger = match binding.rsplit('+').next() {
         Some("Space") => VK_SPACE,
         Some(code) if code.starts_with("Key") || code.starts_with("Digit") => {

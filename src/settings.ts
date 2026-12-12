@@ -129,7 +129,7 @@ export async function settings(root: HTMLElement) {
     }
     const explanation = message || (recording ? 'Use a modifier and a key. Esc cancels.' : state.warning)
     if (explanation) hint.textContent = explanation
-    else hint.replaceChildren('Hold for a quick sketch. Tap for ', draw, '.')
+    else hint.replaceChildren('Press for ', draw, '. Press again to copy.')
     hint.classList.toggle('warning', Boolean(message || (!recording && state.warning)))
     allowPaste.hidden = !state.mac || !paste.checked || state.pasteAccess
     paste.title = allowPaste.hidden ? '' : 'Clipboard only until you allow Accessibility.'

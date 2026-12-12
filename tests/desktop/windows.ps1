@@ -253,11 +253,18 @@ try {
   Start-Chord
   # Service the Rich Edit's synchronous window messages immediately.
   Pump-Desktop 20
-  Wait-Desktop 'hold activation' { (Get-ActiveProcess) -eq $app.Id }
+  Wait-Desktop 'first press opened Draw Mode' { (Get-ActiveProcess) -eq $app.Id }
   Draw-Line ($cy - 25) $true
   Draw-Line ($cy + 25) $false
   Stop-Chord
-  Wait-Desktop 'hold release copied image' { [Windows.Forms.Clipboard]::ContainsImage() }
+  # Even a long first press with visible ink must stay in Draw Mode.
+  Pump-Desktop 380
+  if ((Get-ActiveProcess) -ne $app.Id -or [Windows.Forms.Clipboard]::GetText() -ne 'initial') {
+    throw 'Releasing a held shortcut closed Draw Mode or changed the clipboard'
+  }
+  Write-Host 'Releasing a long first press left the overlay and clipboard intact.'
+  Send-ChordTap
+  Wait-Desktop 'second press copied an active drag' { [Windows.Forms.Clipboard]::ContainsImage() }
   Set-Button $false
   Wait-Desktop 'restored draft focus' { [DesktopCheck]::GetForegroundWindow() -eq $form.Handle }
   Pump-Desktop 480

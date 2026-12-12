@@ -168,7 +168,7 @@ export async function overlay(root: HTMLElement) {
     s.crop = new Crop(width, height, paper.scale, [])
     sheet = s
     paper.arm()
-    tools.hidden = !s.draw
+    tools.hidden = false
     setPen()
     choose(s.blank)
     void invoke('present', { id: s.id }).catch(() => { if (s === sheet) cancel() })
@@ -222,7 +222,6 @@ export async function overlay(root: HTMLElement) {
       catch { if (s === sheet) cancel(); return }
       if (s !== sheet) return
       message('Could not copy. Try again or press Esc to cancel.')
-      s.draw = true
       s.done = false
       paper.enabled = true
       tools.hidden = false
@@ -234,7 +233,6 @@ export async function overlay(root: HTMLElement) {
     if (event.action === 'start') return start(event)
     if (!sheet || event.id !== sheet.id) return
     switch (event.action) {
-      case 'draw': tools.hidden = false; sheet.draw = true; break
       case 'finish': void finish(sheet); break
       case 'cancel': reset(); break
     }
@@ -278,7 +276,7 @@ export async function overlay(root: HTMLElement) {
     if (sheet.done) return
     // Some WebView2 keyboards provide a character without a physical scan code.
     const key = e.key.toLowerCase()
-    if ((e.code === 'KeyB' || key === 'b') && (!sheet.draw || (!e.altKey && !e.metaKey && !e.ctrlKey))) {
+    if ((e.code === 'KeyB' || key === 'b') && !e.altKey && !e.metaKey) {
       e.preventDefault()
       choose(!sheet.blank)
     }

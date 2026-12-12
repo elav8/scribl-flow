@@ -326,7 +326,7 @@ void *sf_draft(int32_t pid) {
 }
 void sf_release_draft(void *ptr) { CFBridgingRelease(ptr); }
 
-uint32_t sf_modifiers(void) {
+static uint32_t sf_modifiers(void) {
     CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
     return ((flags & kCGEventFlagMaskControl) ? 1 : 0) |
            ((flags & kCGEventFlagMaskShift) ? 2 : 0) |

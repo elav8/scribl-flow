@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function setup(page: Page, options: { draw?: boolean; denied?: boolean; delay?: number; scale?: number; objects?: number[][] } = {}) {
+async function setup(page: Page, options: { denied?: boolean; delay?: number; scale?: number; objects?: number[][] } = {}) {
   await page.goto('/tests/harness.html?overlay')
   await page.waitForFunction(() => window.testApp?.ready)
-  await page.evaluate(async ({ draw = true, denied = false, delay = 0, scale = 1, objects = [] }) => {
+  await page.evaluate(async ({ denied = false, delay = 0, scale = 1, objects = [] }) => {
     const api = window.testApp
     const width = innerWidth * scale, height = innerHeight * scale
     const pixels = new Uint8Array(width * height * 4)
@@ -15,7 +15,7 @@ async function setup(page: Page, options: { draw?: boolean; denied?: boolean; de
     api.pixels = packet
     api.delay = delay
     api.rejectCapture = denied
-    await api.gesture({ action: 'start', id: 1, mac: true, draw, width, height, scale,
+    await api.gesture({ action: 'start', id: 1, mac: true, width, height, scale,
                         blank: false, prefs: structuredClone(api.state.prefs) })
   }, options)
 }
@@ -62,9 +62,9 @@ async function inspect(page: Page) {
   })
 }
 
-test('a quick release includes the tip of an active drag, one crop and no controls', async ({ page }) => {
-  await setup(page, { draw: false })
-  await expect(page.locator('.tools')).toBeHidden()
+test('a second press includes the tip of an active drag, one crop and no controls', async ({ page }) => {
+  await setup(page)
+  await expect(page.locator('.tools')).toBeVisible()
   await drag(page, 160, 210, 350, 210, false)
   const guide = page.locator('#guide')
   await expect(guide).toBeVisible()
@@ -114,7 +114,7 @@ test('a drag that began just before activation draws from the first observed poi
   await page.evaluate(async () => {
     const api = window.testApp
     api.rejectCapture = true
-    await api.gesture({action:'start', id:1, mac:true, draw:false, width:innerWidth,
+    await api.gesture({action:'start', id:1, mac:true, width:innerWidth,
       height:innerHeight, scale:1, blank:true, prefs:api.state.prefs})
   })
   await page.mouse.move(200, 155)
@@ -125,7 +125,7 @@ test('a drag that began just before activation draws from the first observed poi
 })
 
 test('failed pointer capture seals a recovered stroke on button up without a stray tail', async ({ page }) => {
-  await setup(page, { draw: false })
+  await setup(page)
   await page.locator('#ink').evaluate(canvas => {
     const move = (x: number, down: boolean) => canvas.dispatchEvent(new PointerEvent('pointermove', {
       pointerId: 871, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: 170, buttons: down ? 1 : 0,
@@ -142,8 +142,8 @@ test('failed pointer capture seals a recovered stroke on button up without a str
   expect(counts.red).toBeGreaterThan(150)
 })
 
-test('release before the screen arrives still uses the same contextual frame', async ({ page }) => {
-  await setup(page, { draw: false, delay: 350, objects: [[90,120,280,300]] })
+test('finishing before the screen arrives still uses the same contextual frame', async ({ page }) => {
+  await setup(page, { delay: 350, objects: [[90,120,280,300]] })
   await page.mouse.click(170, 221)
   await finish(page)
   const { w, h, counts, copies } = await inspect(page)
@@ -155,7 +155,7 @@ test('release before the screen arrives still uses the same contextual frame', a
 
 for (const failure of ['encode', 'clipboard']) {
   test(`a failed ${failure} keeps the sketch and allows another attempt`, async ({ page }) => {
-    await setup(page, { draw: false })
+    await setup(page)
     await page.mouse.click(190, 240)
     await page.evaluate(mode => {
       if (mode === 'clipboard') window.testApp.rejectCopy = true
@@ -185,8 +185,8 @@ for (const failure of ['encode', 'clipboard']) {
   })
 }
 
-test('B switches a quick sketch even with shortcut modifiers down', async ({ page }) => {
-  await setup(page, { draw: false, objects: [[100,120,310,330]] })
+test('B switches the canvas even with the shortcut modifiers still down', async ({ page }) => {
+  await setup(page, { objects: [[100,120,310,330]] })
   await page.keyboard.press('Control+Shift+b')
   await page.mouse.click(170, 221)
   await finish(page)
@@ -212,7 +212,7 @@ test('empty and canceled sessions leave delivery alone even after a slow frame',
   await page.mouse.click(200, 183)
   await finish(page)
   await page.keyboard.press('Escape')
-  await page.evaluate(() => window.testApp.gesture({ action: 'start', id: 2, draw: true, blank: false,
+  await page.evaluate(() => window.testApp.gesture({ action: 'start', id: 2, blank: false,
     prefs: window.testApp.state.prefs, width: innerWidth, height: innerHeight, scale: 1, mac: true }))
   await finish(page, 1)
   await page.waitForTimeout(350)

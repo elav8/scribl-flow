@@ -17,14 +17,13 @@ export type Start = {
   action: 'start'
   prefs: Preferences
   blank: boolean
-  draw: boolean
   width: number
   height: number
   scale: number
   mac: boolean
 }
 export type Gesture = Start
-  | { action: 'draw' | 'finish' | 'cancel'; id: number }
+  | { action: 'finish' | 'cancel'; id: number }
 
 export const element = <T extends HTMLElement>(selector: string, root: ParentNode = document) => {
   const result = root.querySelector<T>(selector)

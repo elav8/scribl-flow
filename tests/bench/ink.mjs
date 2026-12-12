@@ -12,7 +12,7 @@ export async function sampleInk(browser, url) {
       api.pixels = new Uint8Array(width * height * 4)
       api.pixels.fill(255)
       const before = performance.now()
-      await api.gesture({ action: 'start', id: 1, mac: true, draw: false, width, height, scale,
+      await api.gesture({ action: 'start', id: 1, mac: true, width, height, scale,
         blank: false, prefs: structuredClone(api.state.prefs) })
       return performance.now() - before
     }, scale)
