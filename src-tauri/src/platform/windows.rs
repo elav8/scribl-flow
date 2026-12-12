@@ -1,0 +1,338 @@
+use super::{windows_focus, Display, Frame};
+use ::windows::{
+    core::w,
+    Win32::{
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT},
+        Graphics::Gdi::*,
+        System::{
+            DataExchange::*,
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+            Ole::CF_DIB,
+        },
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+use std::{ffi::c_void, io::Cursor, mem::size_of, ptr, thread, time::Duration};
+use tauri::WebviewWindow;
+
+pub use windows_focus::Draft;
+
+pub fn display() -> Result<Display, &'static str> {
+    // Tauri's Windows manifest opts into per-monitor DPI awareness.
+    unsafe {
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor).map_err(|_| "no cursor")?;
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return Err("no display");
+        }
+        let (mut dx, mut dy) = (0, 0);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).map_err(|_| "no DPI")?;
+        let bounds = info.rcMonitor;
+        let display = Display {
+            id: monitor.0 as usize as u32,
+            x: bounds.left,
+            y: bounds.top,
+            width: (bounds.right - bounds.left) as u32,
+            height: (bounds.bottom - bounds.top) as u32,
+            scale: dx as f64 / 96.0,
+        };
+        display.len()?;
+        Ok(display)
+    }
+}
+
+pub fn position(window: &WebviewWindow, display: Display) -> Result<(), &'static str> {
+    let hwnd = window.hwnd().map_err(|_| "window unavailable")?;
+    unsafe {
+        // Move across the DPI boundary first, then commit the physical size.
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            display.x,
+            display.y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .map_err(|_| "monitor unavailable")?;
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            display.x,
+            display.y,
+            display.width as i32,
+            display.height as i32,
+            SWP_NOACTIVATE,
+        )
+        .map_err(|_| "position failed")
+    }
+}
+
+pub fn preferences(window: &WebviewWindow) {
+    let Ok(display) = display() else { return };
+    let Ok(hwnd) = window.hwnd() else { return };
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let (w, h) = (size.width as i32, size.height as i32);
+    unsafe {
+        let mut pos = POINT::default();
+        if GetCursorPos(&mut pos).is_err() {
+            return;
+        }
+        let monitor = MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let area = info.rcWork;
+        let x = (pos.x - w / 2).min(area.right - w).max(area.left);
+        let y = if pos.y < display.y + display.height as i32 / 2 {
+            area.top
+        } else {
+            (area.bottom - h).max(area.top)
+        };
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn header(w: u32, h: u32) -> BITMAPINFOHEADER {
+    BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: -(h as i32), // top-down
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    }
+}
+
+pub fn capture(display: Display) -> Frame {
+    let len = display.len()?;
+    // A single blit happens before showing the overlay. Never sample a hidden
+    // display later on a timer or read the clipboard to obtain screen content.
+    unsafe {
+        let desktop = GetDC(None);
+        if desktop.is_invalid() {
+            return Err("desktop unavailable");
+        }
+        let mem = CreateCompatibleDC(Some(desktop));
+        let mut bits: *mut c_void = ptr::null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: header(display.width, display.height),
+            ..Default::default()
+        };
+        let bitmap = CreateDIBSection(Some(desktop), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        let mut frame = Err("capture failed");
+        if let Ok(bitmap) = bitmap {
+            if !mem.is_invalid() && !bits.is_null() {
+                let previous = SelectObject(mem, bitmap.into());
+                if !previous.is_invalid() {
+                    let result = BitBlt(
+                        mem,
+                        0,
+                        0,
+                        display.width as i32,
+                        display.height as i32,
+                        Some(desktop),
+                        display.x,
+                        display.y,
+                        SRCCOPY | CAPTUREBLT,
+                    );
+                    if result.is_ok() && GdiFlush().as_bool() {
+                        let mut pixels =
+                            std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
+                        rgba_bgra(&mut pixels);
+                        frame = Ok(pixels);
+                    }
+                    let _ = SelectObject(mem, previous);
+                }
+            }
+            let _ = DeleteObject(bitmap.into());
+        }
+        if !mem.is_invalid() {
+            let _ = DeleteDC(mem);
+        }
+        ReleaseDC(None, desktop);
+        frame
+    }
+}
+
+fn rgba_bgra(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+}
+
+pub fn request_capture() {}
+pub fn paste_access() -> bool {
+    true
+}
+pub type Origin = (isize, u32);
+pub fn foreground() -> Origin {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (hwnd.0 as isize, pid)
+    }
+}
+
+pub fn restore((handle, pid): Origin) {
+    let current = foreground();
+    if handle == 0 || pid == 0 || (current.0 != 0 && current.1 != std::process::id()) {
+        return;
+    }
+    let hwnd = HWND(handle as *mut _);
+    let mut check = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut check));
+        if check == pid {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn modifiers() -> u32 {
+    let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
+    u32::from(down(VK_CONTROL))
+        | (u32::from(down(VK_SHIFT)) << 1)
+        | (u32::from(down(VK_MENU)) << 2)
+        | (u32::from(down(VK_LWIN) || down(VK_RWIN)) << 3)
+}
+
+pub fn draft(origin: Origin) -> Option<Draft> {
+    if origin.1 == std::process::id() || origin != foreground() {
+        return None;
+    }
+    let result = windows_focus::current()?;
+    (foreground() == origin).then_some(result)
+}
+pub fn paste(draft: &Draft, sequence: u64) -> bool {
+    windows_focus::paste_if_unchanged(draft, sequence as u32)
+}
+
+// Prepare the PNG and bitmap before opening or replacing the user's clipboard.
+struct Block(HGLOBAL);
+impl Block {
+    fn new(bytes: &[u8]) -> Result<Self, &'static str> {
+        unsafe {
+            let block =
+                Self(GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|_| "allocation failed")?);
+            let dest = GlobalLock(block.0);
+            if dest.is_null() {
+                return Err("allocation failed");
+            }
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dest.cast::<u8>(), bytes.len());
+            let _ = GlobalUnlock(block.0);
+            Ok(block)
+        }
+    }
+
+    fn publish(self, format: u32) -> bool {
+        if unsafe { SetClipboardData(format, Some(HANDLE(self.0 .0))) }.is_err() {
+            return false;
+        }
+        std::mem::forget(self); // ownership transferred to Windows
+        true
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GlobalFree(Some(self.0));
+        }
+    }
+}
+
+fn dib(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|_| "invalid image")?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("invalid size")?];
+    let out = reader.next_frame(&mut buf).map_err(|_| "invalid image")?;
+    let header = header(out.width, out.height);
+    let offset = size_of::<BITMAPINFOHEADER>();
+    // BITMAPINFOHEADER has no padding and Windows stores little-endian fields.
+    let mut result = Vec::with_capacity(offset + out.width as usize * out.height as usize * 4);
+    result.extend_from_slice(unsafe {
+        std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), offset)
+    });
+    match out.color_type {
+        png::ColorType::Rgba => {
+            rgba_bgra(&mut buf);
+            result.extend_from_slice(&buf);
+        }
+        png::ColorType::Rgb => {
+            for p in buf.chunks_exact(3) {
+                result.extend_from_slice(&[p[2], p[1], p[0], 255]);
+            }
+        }
+        _ => return Err("invalid color format"),
+    }
+    Ok(result)
+}
+
+pub fn copy_png(bytes: &[u8], window: &WebviewWindow) -> Result<u64, &'static str> {
+    let hwnd = window.hwnd().map_err(|_| "window unavailable")?;
+    let png = Block::new(bytes)?;
+    let bitmap = Block::new(&dib(bytes)?)?;
+    unsafe {
+        let format = RegisterClipboardFormatW(w!("PNG"));
+        if format == 0 {
+            return Err("PNG unavailable");
+        }
+        for _ in 0..6 {
+            if OpenClipboard(Some(hwnd)).is_ok() {
+                let result = EmptyClipboard().is_ok()
+                    && (png.publish(format) | bitmap.publish(CF_DIB.0 as u32));
+                let sequence = GetClipboardSequenceNumber();
+                let _ = CloseClipboard();
+                return result.then_some(sequence as u64).ok_or("copy failed");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Err("clipboard busy")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn png_to_dib_preserves_color_and_row_order() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[3, 56, 78, 255, 29, 65, 90, 255])
+            .unwrap();
+        let bmp = dib(&bytes).unwrap();
+        assert_eq!(&bmp[8..12], &(-2i32).to_le_bytes());
+        assert_eq!(&bmp[40..], &[78, 56, 3, 255, 90, 65, 29, 255]);
+    }
+}
