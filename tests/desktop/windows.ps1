@@ -30,6 +30,9 @@ public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -374,6 +377,44 @@ try {
   if ($other.Pastes -ne 0 -or [Windows.Forms.Clipboard]::GetText() -ne 'newer clipboard') {
     throw 'Stale clipboard was delivered'
   }
+  # Keep ownership in this disposable test process during the first export.
+  # A retry must copy the existing stroke exactly once. Holding the modifiers
+  # past the delivery window must then leave the result on the clipboard.
+  [Windows.Forms.Clipboard]::SetText('busy clipboard')
+  Send-ChordTap
+  Wait-Desktop 'retry test activation' { (Get-ActiveProcess) -eq $app.Id }
+  Draw-Line $cy $true
+  if (-not [DesktopCheck]::OpenClipboard($form.Handle)) { throw 'Failed to hold test clipboard' }
+  try {
+    Send-ChordTap
+    Pump-Desktop 750
+    if ((Get-ActiveProcess) -ne $app.Id) { throw 'Clipboard error discarded the drawing' }
+  } finally {
+    if (-not [DesktopCheck]::CloseClipboard()) { throw 'Failed to release test clipboard' }
+  }
+  if ([Windows.Forms.Clipboard]::GetText() -ne 'busy clipboard') { throw 'Failure replaced clipboard' }
+  Start-Chord
+  Wait-Desktop 'retry wrote the original sketch' { [Windows.Forms.Clipboard]::ContainsImage() }
+  Wait-Desktop 'focus returned for deadline check' { $other.Focused -and (Get-ActiveProcess) -ne $app.Id }
+  Pump-Desktop 430
+  Stop-Chord
+  Pump-Desktop 380
+  if ($draft.Pastes -ne 2 -or $other.Pastes -ne 0) { throw 'Late paste after the deadline' }
+  Test-Crop $false $false
+  Write-Host 'Busy clipboard recovery and late paste suppression passed.'
+
+  [Windows.Forms.Clipboard]::SetText('focus changed')
+  Send-ChordTap
+  Wait-Desktop 'focus loss activation' { (Get-ActiveProcess) -eq $app.Id }
+  Draw-Line $cy $true
+  $overlay = [DesktopCheck]::GetForegroundWindow()
+  $form.Activate()
+  [void][DesktopCheck]::SetForegroundWindow($form.Handle)
+  Wait-Desktop 'focus loss hid overlay' {
+    [DesktopCheck]::GetForegroundWindow() -eq $form.Handle -and -not [DesktopCheck]::IsWindowVisible($overlay)
+  }
+  if ([Windows.Forms.Clipboard]::GetText() -ne 'focus changed') { throw 'Losing focus copied a drawing' }
+
   # Deliver only to our own window. Neither test changes the actual display or power state.
   Test-Interruption 'suspend' 0x0218 4
   Test-Interruption 'display change' 0x007e 32

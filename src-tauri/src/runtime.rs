@@ -83,6 +83,13 @@ fn emit(app: &AppHandle, id: Id, action: &str) {
 static DESKTOP: AtomicU64 = AtomicU64::new(0);
 static HOST: OnceLock<AppHandle> = OnceLock::new();
 
+fn paste_allowed(state: &Runtime, id: Id) -> bool {
+    state.config.prefs.paste
+        && state
+            .session
+            .can_paste(id, DESKTOP.load(Ordering::SeqCst), Instant::now())
+}
+
 // Recheck after querying the OS provider, directly before the single native
 // paste attempt. An unresponsive provider must not extend the paste window.
 pub extern "C" fn can_paste(id: Id) -> bool {
@@ -92,10 +99,7 @@ pub extern "C" fn can_paste(id: Id) -> bool {
     let Ok(state) = shared.try_lock() else {
         return false;
     };
-    state.config.prefs.paste
-        && state
-            .session
-            .can_paste(id, DESKTOP.load(Ordering::SeqCst), Instant::now())
+    paste_allowed(&state, id)
 }
 
 pub extern "C" fn interrupted() {
@@ -528,8 +532,12 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
         Ok(sequence) => sequence,
         Err(error) => {
             let mut state = lock(&app);
-            state.session.retry(id);
+            let retry = state.session.retry(id);
             state.sheet = Some(sheet);
+            drop(state);
+            if !retry {
+                cancel(&app, id, true);
+            }
             return Err(error);
         }
     };
@@ -551,7 +559,10 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             let mut restored = false;
             loop {
                 thread::sleep(Duration::from_millis(12));
-                if !can_paste(id) {
+                // A brief key-up or focus update can own the lock here.
+                // Wait on the worker, then check the original deadline. The
+                // final native callback stays nonblocking on the UI thread.
+                if !paste_allowed(&lock(&app), id) {
                     timing("delivery expired", copied);
                     break;
                 }

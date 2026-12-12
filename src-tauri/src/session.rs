@@ -22,7 +22,9 @@ enum Phase {
     Idle,
     Drawing,
     Finishing,
-    Delivering,
+    Delivering {
+        cancelled: bool,
+    },
 }
 
 #[derive(Default)]
@@ -47,7 +49,7 @@ impl Session {
         let next = match self.phase {
             Phase::Idle => self.draw().map(Effect::Start),
             Phase::Drawing => self.finish(self.serial),
-            Phase::Finishing | Phase::Delivering => None,
+            Phase::Finishing | Phase::Delivering { .. } => None,
         };
         self.down = next.is_some();
         next
@@ -59,7 +61,9 @@ impl Session {
 
     /// Start Draw Mode from the tray without fabricating a key down.
     pub fn draw(&mut self) -> Option<Id> {
-        if self.phase != Phase::Idle || self.down {
+        // Only press() is gated on key-up. Explicit tray and CLI launches
+        // are independent of a late release notification.
+        if self.phase != Phase::Idle {
             return None;
         }
         self.revoke_paste();
@@ -101,7 +105,7 @@ impl Session {
         if !self.finishing(id) {
             return false;
         }
-        self.phase = Phase::Delivering;
+        self.phase = Phase::Delivering { cancelled: false };
         true
     }
 
@@ -117,18 +121,28 @@ impl Session {
                 .is_some_and(|p| p.desktop == desktop && now < p.until)
     }
 
-    pub fn retry(&mut self, id: Id) {
-        if self.serial == id && self.phase == Phase::Delivering {
-            self.phase = Phase::Drawing;
+    /// The clipboard write has finished. A cancellation during that write
+    /// must not reopen an invisible drawing or allow a later auto-paste.
+    fn end_delivery(&mut self, id: Id, next: Phase) -> Option<bool> {
+        let Phase::Delivering { cancelled } = self.phase else {
+            return None;
+        };
+        if self.serial != id {
+            return None;
         }
+        self.phase = next;
+        Some(cancelled)
+    }
+
+    pub fn retry(&mut self, id: Id) -> bool {
+        self.end_delivery(id, Phase::Drawing) == Some(false)
     }
 
     pub fn complete(&mut self, id: Id, desktop: u64, copied: Instant) -> bool {
-        if self.serial != id || self.phase != Phase::Delivering {
+        let Some(cancelled) = self.end_delivery(id, Phase::Idle) else {
             return false;
-        }
-        self.phase = Phase::Idle;
-        self.paste = Some(PendingPaste {
+        };
+        self.paste = (!cancelled).then_some(PendingPaste {
             desktop,
             until: copied + PASTE_WINDOW,
         });
@@ -136,11 +150,23 @@ impl Session {
     }
 
     pub fn cancel(&mut self, id: Id) -> bool {
-        if self.current() != Some(id) || self.phase == Phase::Delivering {
+        if self.serial != id {
             return false;
         }
-        self.phase = Phase::Idle;
-        true
+        self.revoke_paste();
+        match &mut self.phase {
+            Phase::Idle => false,
+            // The OS write cannot be recalled. The result can still be
+            // limited to the clipboard, including if Esc just raced Copy.
+            Phase::Delivering { cancelled } => {
+                *cancelled = true;
+                false
+            }
+            Phase::Drawing | Phase::Finishing => {
+                self.phase = Phase::Idle;
+                true
+            }
+        }
     }
 }
 
@@ -284,6 +310,43 @@ mod tests {
         assert!(s.cancel(latest));
         assert!(!s.can_paste(second, 2, copied));
         assert!(!s.can_paste(latest, 2, copied));
+    }
+
+    #[test]
+    fn a_tray_launch_can_precede_a_late_key_up_without_recognizing_repeat() {
+        let mut s = Session::default();
+        assert_eq!(s.press(), Some(Start(1)));
+        assert!(s.cancel(1));
+        assert_eq!(s.draw(), Some(2));
+        assert_eq!(s.press(), None);
+        s.release();
+        assert_eq!(s.press(), Some(Finish(2)));
+    }
+
+    #[test]
+    fn escape_racing_a_copy_suppresses_paste_only_for_its_own_drawing() {
+        let mut s = Session::default();
+        let copied = Instant::now();
+        for id in 1..=2 {
+            assert_eq!(s.draw(), Some(id));
+            s.finish(id);
+            assert!(s.claim(id));
+            if id == 1 {
+                assert!(!s.cancel(id));
+            }
+            assert!(s.complete(id, 0, copied));
+            assert!(!s.cancel(id - 1));
+            assert_eq!(s.can_paste(id, 0, copied), id == 2);
+            assert!(!s.cancel(id));
+            assert!(!s.can_paste(id, 0, copied));
+        }
+        let id = s.draw().unwrap();
+        s.finish(id);
+        s.claim(id);
+        s.cancel(id);
+        assert!(!s.retry(id));
+        assert!(s.cancel(id));
+        assert_eq!(s.current(), None);
     }
 
     #[test]
