@@ -81,6 +81,8 @@ function Draw-Line([int]$y, [bool]$release) {
 }
 function Test-Crop([bool]$blank, [bool]$twoStrokes) {
   Wait-Desktop 'clipboard image' { [Windows.Forms.Clipboard]::ContainsImage() }
+  $formats = [Windows.Forms.Clipboard]::GetDataObject().GetFormats()
+  Write-Host "Clipboard formats $($formats -join ', ')"
   $image = [Windows.Forms.Clipboard]::GetImage()
   if ($null -eq $image) { throw 'No bitmap available' }
   $bitmap = [Drawing.Bitmap]::new($image)
@@ -141,6 +143,7 @@ $form.Activate()
 Move-Pointer $cx $cy
 $app = $null
 try {
+  Write-Host "Native STA $([Threading.Thread]::CurrentThread.ApartmentState)"
   $app = Start-Process -FilePath $exe -PassThru
   Pump-Desktop 3500
   if ($app.HasExited) { throw 'The tray process exited early' }

@@ -162,10 +162,7 @@ pub fn capture(display: Display) -> Frame {
                         SRCCOPY | CAPTUREBLT,
                     );
                     if result.is_ok() && GdiFlush().as_bool() {
-                        let mut pixels =
-                            std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
-                        rgba_bgra(&mut pixels);
-                        frame = Ok(pixels);
+                        frame = Ok(std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec());
                     }
                     let _ = SelectObject(mem, previous);
                 }
@@ -180,7 +177,7 @@ pub fn capture(display: Display) -> Frame {
     }
 }
 
-fn rgba_bgra(pixels: &mut [u8]) {
+pub fn captured_to_rgba(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
@@ -238,7 +235,7 @@ pub fn draft(origin: Origin) -> Option<Draft> {
 pub fn app_or_unfocused(origin: Origin) -> bool {
     origin.0 == 0 || origin.1 == std::process::id()
 }
-pub fn released(binding: &str) -> bool {
+pub fn trigger_down(binding: &str) -> bool {
     let trigger = match binding.rsplit('+').next() {
         Some("Space") => VK_SPACE,
         Some(code) if code.starts_with("Key") || code.starts_with("Digit") => {
@@ -246,7 +243,11 @@ pub fn released(binding: &str) -> bool {
         }
         _ => return false,
     };
-    modifiers() == 0
+    unsafe { GetAsyncKeyState(trigger.0.into()) < 0 }
+}
+pub fn released(binding: &str) -> bool {
+    !trigger_down(binding)
+        && modifiers() == 0
         && ![
             VK_LBUTTON,
             VK_RBUTTON,
@@ -255,7 +256,6 @@ pub fn released(binding: &str) -> bool {
             VK_XBUTTON2,
             VK_V,
             VK_RETURN,
-            trigger,
         ]
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(key.0.into()) < 0 })
@@ -303,24 +303,36 @@ fn dib(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut reader = decoder.read_info().map_err(|_| "invalid image")?;
     let mut buf = vec![0; reader.output_buffer_size().ok_or("invalid size")?];
     let out = reader.next_frame(&mut buf).map_err(|_| "invalid image")?;
-    let header = header(out.width, out.height);
+    let channels = match out.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        _ => return Err("invalid color format"),
+    };
+    // Traditional Windows clipboard consumers expect an opaque, bottom-up
+    // DIB with four-byte row alignment. Keep the unmodified PNG alongside it.
+    let width = out.width as usize;
+    let stride = (width * 3).next_multiple_of(4);
+    let len = stride * out.height as usize;
+    let header = BITMAPINFOHEADER {
+        biHeight: out.height as i32,
+        biBitCount: 24,
+        biSizeImage: len as u32,
+        ..header(out.width, out.height)
+    };
     let offset = size_of::<BITMAPINFOHEADER>();
+    let mut result = vec![0; offset + len];
     // BITMAPINFOHEADER has no padding and Windows stores little-endian fields.
-    let mut result = Vec::with_capacity(offset + out.width as usize * out.height as usize * 4);
-    result.extend_from_slice(unsafe {
+    result[..offset].copy_from_slice(unsafe {
         std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), offset)
     });
-    match out.color_type {
-        png::ColorType::Rgba => {
-            rgba_bgra(&mut buf);
-            result.extend_from_slice(&buf);
+    for (src, dst) in buf[..out.buffer_size()]
+        .chunks_exact(width * channels)
+        .rev()
+        .zip(result[offset..].chunks_exact_mut(stride))
+    {
+        for (a, b) in src.chunks_exact(channels).zip(dst.as_chunks_mut::<3>().0) {
+            b.copy_from_slice(&[a[2], a[1], a[0]]);
         }
-        png::ColorType::Rgb => {
-            for p in buf.as_chunks::<3>().0 {
-                result.extend_from_slice(&[p[2], p[1], p[0], 255]);
-            }
-        }
-        _ => return Err("invalid color format"),
     }
     Ok(result)
 }
@@ -362,7 +374,11 @@ mod tests {
             .write_image_data(&[3, 56, 78, 255, 29, 65, 90, 255])
             .unwrap();
         let bmp = dib(&bytes).unwrap();
-        assert_eq!(&bmp[8..12], &(-2i32).to_le_bytes());
-        assert_eq!(&bmp[40..], &[78, 56, 3, 255, 90, 65, 29, 255]);
+        assert_eq!(&bmp[8..12], &2i32.to_le_bytes());
+        assert_eq!(&bmp[14..16], &24u16.to_le_bytes());
+        assert_eq!(&bmp[20..24], &8u32.to_le_bytes());
+        // DIB row zero is the bottom row. Each 3-byte row has 1 padding byte.
+        assert_eq!(&bmp[40..], &[90, 65, 29, 0, 78, 56, 3, 0]);
+        assert_eq!(bmp.len(), 48);
     }
 }

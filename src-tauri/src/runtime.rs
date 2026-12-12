@@ -162,6 +162,8 @@ pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Resp
         if lock_current(&app) != Some(id) {
             return Err("expired");
         }
+        #[cfg(windows)]
+        platform::captured_to_rgba(&mut rgba);
         let objects = crate::crop::detect(screen.width, screen.height, &rgba);
         if lock_current(&app) != Some(id) {
             return Err("expired");
@@ -310,10 +312,18 @@ fn watch_chord(app: &AppHandle, epoch: u64, key: Shortcut) {
     let app = app.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(12));
-        if lock(&app).press_epoch != epoch {
+        let state = lock(&app);
+        if state.press_epoch != epoch {
             return;
         }
-        if platform::modifiers() & mask != mask {
+        // Windows sends key-down alone. Sample the trigger as well as the
+        // modifiers so a Space-first release isn't rounded up to a long hold.
+        #[cfg(windows)]
+        let trigger_up = !platform::trigger_down(&state.config.prefs.shortcut);
+        #[cfg(target_os = "macos")]
+        let trigger_up = false; // Carbon reports key-up directly.
+        drop(state);
+        if trigger_up || platform::modifiers() & mask != mask {
             let now = Instant::now();
             main_thread(&app, move |app| release(app, epoch, now));
             return;
@@ -342,6 +352,10 @@ pub fn shortcut(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
             return;
         }
         if event == ShortcutState::Released {
+            #[cfg(windows)]
+            if platform::trigger_down(&state.config.prefs.shortcut) {
+                return; // A delayed callback from the previous press.
+            }
             let epoch = state.press_epoch;
             drop(state);
             release(app, epoch, now);
