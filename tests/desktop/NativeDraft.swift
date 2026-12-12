@@ -1,5 +1,5 @@
 // A disposable local paste target for macOS. No network, files, monitoring or event synthesis.
-// Run from the repository root with swift tests/desktop/NativeDraft.swift.
+// Run from the repository root with bash tests/desktop/draft-mac.sh.
 import AppKit
 
 final class Draft: NSTextView {
@@ -68,6 +68,14 @@ func label(_ text: String, x: CGFloat, y: CGFloat) -> NSTextField {
     return field
 }
 let status = label("No image pasted", x: 24, y: 16)
+let active = label("Inactive", x: 580, y: 16)
+let center = NotificationCenter.default
+let becameKey = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in
+    active.stringValue = "Active draft"
+}
+let lostKey = center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { _ in
+    active.stringValue = "Inactive"
+}
 func draft(_ title: String, y: CGFloat) -> Draft {
     _ = label(title, x: 830, y: y + 164)
     let field = Draft(frame: NSRect(x: 830, y: y, width: 260, height: 160))
@@ -86,7 +94,14 @@ let second = draft("Separate draft", y: 160)
 let field = NSTextField(frame: NSRect(x: 830, y: 60, width: 260, height: 28))
 field.placeholderString = "Single line"
 content.addSubview(field)
-window.center()
+// Center the test board on the current display, leaving the rest of the desktop alone.
+if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
+    let bounds = screen.frame
+    window.setFrameOrigin(NSPoint(x: bounds.midX - window.frame.width / 2,
+                                  y: bounds.midY - window.frame.height / 2))
+} else {
+    window.center()
+}
 window.makeKeyAndOrderFront(nil)
 window.makeFirstResponder(first)
 app.activate()

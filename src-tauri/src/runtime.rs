@@ -262,6 +262,16 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     } else {
         None
     };
+    if inspect {
+        timing(
+            if draft.is_some() {
+                "draft verified"
+            } else {
+                "no matching draft"
+            },
+            started,
+        );
+    }
     // The view can request this frame only once.
     lock(app).sheet = Some(Sheet {
         id,
@@ -542,7 +552,8 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
         // Hold modifiers can outlive the trigger key. Wait briefly for their
         // release and for focus to return. Never replay paste after a new sketch.
         thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(280);
+            let copied = Instant::now();
+            let deadline = copied + Duration::from_millis(280);
             loop {
                 thread::sleep(Duration::from_millis(12));
                 let eligible = {
@@ -552,6 +563,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
                         && state.config.prefs.shortcut == binding
                 };
                 if Instant::now() >= deadline || !eligible {
+                    timing("delivery expired", copied);
                     break;
                 }
                 let current = platform::foreground();
@@ -560,13 +572,22 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
                     if platform::app_or_unfocused(current) {
                         continue;
                     }
+                    timing("foreground changed", copied);
                     break;
                 }
                 if !platform::released(&binding) {
                     continue;
                 }
                 // No retry after the identity check or any native paste attempt.
-                platform::paste(&draft, sequence, &binding);
+                let posted = platform::paste(&draft, sequence, &binding);
+                timing(
+                    if posted {
+                        "paste posted"
+                    } else {
+                        "paste declined"
+                    },
+                    copied,
+                );
                 break;
             }
         });

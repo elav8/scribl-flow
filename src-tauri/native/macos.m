@@ -254,32 +254,41 @@ static bool sameFocus(SFDraft *draft) {
         [draft.element isEqual:attribute(app, kAXFocusedUIElementAttribute)];
 }
 
+static SFDraft *skipDraft(const char *reason) {
+    if (getenv("SCRIBL_TIMINGS")) fprintf(stderr, "scribl-flow copy only (%s)\n", reason);
+    return nil;
+}
+
 static SFDraft *focusedDraft(pid_t pid) {
-    if (pid <= 0 || pid == getpid() || !AXIsProcessTrusted() || !focusedProcess(pid)) return nil;
+    if (pid <= 0 || pid == getpid() || !AXIsProcessTrusted() || !focusedProcess(pid))
+        return skipDraft("no verified front application");
     NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
-    if (!bundle.length) return nil;
+    if (!bundle.length) return skipDraft("missing app identity");
     for (NSString *name in @[@"terminal", @"iterm", @"ghostty", @"wezterm", @"alacritty",
                              @"kitty", @"dev.warp.", @"warp-terminal", @"hyperterm", @"com.microsoft.vscode",
                              @"com.todesktop.230313mzl4w4u92", @"com.cursor.", @"com.jetbrains.", @"dev.zed.",
                              @"com.apple.dt.xcode", @"com.sublimetext.", @"com.google.antigravity"]) {
-        if ([bundle.lowercaseString containsString:name]) return nil;
+        if ([bundle.lowercaseString containsString:name]) return skipDraft("excluded application");
     }
     id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
     AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.04);
     id window = attribute(app, kAXFocusedWindowAttribute);
     id field = attribute(app, kAXFocusedUIElementAttribute);
-    if (!field || !window || CFGetTypeID((__bridge CFTypeRef)field) != AXUIElementGetTypeID()) return nil;
+    if (!field || !window || CFGetTypeID((__bridge CFTypeRef)field) != AXUIElementGetTypeID())
+        return skipDraft("unknown focused element");
     AXUIElementRef target = (__bridge AXUIElementRef)field;
     AXUIElementSetMessagingTimeout(target, 0.04);
     if (![attribute(field, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXTextAreaRole] ||
-        [attribute(field, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
-        ![attribute(field, kAXFocusedAttribute) isEqual:@YES] ||
+        [attribute(field, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole])
+        return skipDraft("unsupported input");
+    if (![attribute(field, kAXFocusedAttribute) isEqual:@YES] ||
         ![attribute(field, kAXEnabledAttribute) isEqual:@YES] ||
-        ![attribute(field, kAXWindowAttribute) isEqual:window] ||
-        !visibleDraft(field, window)) return nil;
+        ![attribute(field, kAXWindowAttribute) isEqual:window])
+        return skipDraft("inactive control");
+    if (!visibleDraft(field, window)) return skipDraft("not visible");
     Boolean writable = false;
     if (AXUIElementIsAttributeSettable(target, kAXValueAttribute, &writable) != kAXErrorSuccess ||
-        !writable || !focusedProcess(pid)) return nil;
+        !writable || !focusedProcess(pid)) return skipDraft("writability not proven");
     SFDraft *draft = [SFDraft new];
     draft.pid = pid;
     draft.window = window;

@@ -283,11 +283,21 @@ pub fn current() -> Option<Draft> {
 }
 
 fn ready(draft: &Draft, sequence: u32, binding: &str) -> bool {
-    sequence != 0
-        && foreground() == draft.origin
-        && focused_hwnd(draft.origin).is_some_and(|w| w.0 as isize == draft.focus)
-        && unsafe { GetClipboardSequenceNumber() == sequence }
-        && released(binding)
+    let reason = if sequence == 0 || unsafe { GetClipboardSequenceNumber() } != sequence {
+        "clipboard changed"
+    } else if foreground() != draft.origin
+        || focused_hwnd(draft.origin).is_none_or(|w| w.0 as isize != draft.focus)
+    {
+        "changed control"
+    } else if !released(binding) {
+        "key still held"
+    } else {
+        return true;
+    };
+    if std::env::var_os("SCRIBL_TIMINGS").is_some() {
+        eprintln!("scribl-flow copy only ({reason})");
+    }
+    false
 }
 
 pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str) -> bool {

@@ -33,6 +33,13 @@ public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int field);
+  public static string DescribeDraft(IntPtr window) {
+    var name = new System.Text.StringBuilder(256);
+    GetClassName(window,name,name.Capacity);
+    return name.ToString() + " flags " + GetWindowLong(window,-16).ToString("X");
+  }
 }
 '@
 
@@ -155,9 +162,11 @@ $form.Show()
 $form.Activate()
 Move-Pointer $cx $cy
 $app = $null
+$log = Join-Path $env:RUNNER_TEMP 'scribl-diagnostics.txt'
+$env:SCRIBL_TIMINGS = '1'
 try {
   Write-Host "Native STA $([Threading.Thread]::CurrentThread.ApartmentState)"
-  $app = Start-Process -FilePath $exe -PassThru
+  $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $log
   Pump-Desktop 3500
   if ($app.HasExited) { throw 'The tray process exited early' }
   $form.Activate()
@@ -168,6 +177,8 @@ try {
     [void][DesktopCheck]::UnregisterHotKey([IntPtr]::Zero, 8080)
     throw 'The global shortcut is not registered'
   }
+  Write-Host "Test draft $([DesktopCheck]::DescribeDraft($draft.Handle)), has focus $($draft.Focused)"
+  if (-not $draft.Focused) { throw 'The Rich Edit test control is not focused' }
   [Windows.Forms.Clipboard]::SetText('initial')
   $cpu = $app.TotalProcessorTime
   Pump-Desktop 1250
@@ -186,7 +197,7 @@ try {
   Test-Crop $false $true
   $inserted = $draft.Rtf.Contains('pict') -or $draft.Rtf.Contains('objdata')
   $pastes = $draft.Pastes
-  Write-Host "Native image inserted $inserted, paste events $pastes, Returns $($draft.Returns)"
+  Write-Host "Native image inserted $inserted, paste events $pastes, Returns $($draft.Returns), focus $($draft.Focused)"
   if ($draft.Returns -ne 0 -or $draft.Text.Contains([Environment]::NewLine)) { throw 'Unexpected submission' }
 
   [void]$form.Focus()
@@ -214,6 +225,7 @@ try {
   Pump-Desktop 400
   Test-Crop $true $false
   Wait-Desktop 'second tap closed overlay' { (Get-ActiveProcess) -ne $app.Id }
+  Write-Host "Draft events after tap $($draft.Pastes), focus $($draft.Focused), other $($other.Pastes)"
   if (-not $inserted -or $pastes -ne 1) { throw 'First drawing did not paste an image exactly once' }
   if ($draft.Pastes -ne 2 -or $other.Pastes -ne 0) { throw 'Wrong delivery count after second tap' }
 
@@ -248,6 +260,7 @@ try {
   $form.Close()
   $form.Dispose()
   if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+  if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match '^scribl-flow ' } | ForEach-Object { Write-Host $_ } }
   $uninstaller = Join-Path $folder 'uninstall.exe'
   if (Test-Path $uninstaller) {
     $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
