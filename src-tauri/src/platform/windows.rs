@@ -350,9 +350,15 @@ pub fn copy_png(bytes: &[u8], window: &WebviewWindow) -> Result<u64, &'static st
             if OpenClipboard(Some(hwnd)).is_ok() {
                 let result = EmptyClipboard().is_ok()
                     && (png.publish(format) | bitmap.publish(CF_DIB.0 as u32));
+                CloseClipboard().map_err(|_| "could not close clipboard")?;
+                // Closing the clipboard finalizes Windows' synthesized formats.
+                // Bind delivery to the committed sequence, and never accept one
+                // belonging to another writer that raced us after the close.
                 let sequence = GetClipboardSequenceNumber();
-                let _ = CloseClipboard();
-                return result.then_some(sequence as u64).ok_or("copy failed");
+                let owned = GetClipboardOwner().ok() == Some(hwnd);
+                return result
+                    .then_some(if owned { sequence as u64 } else { 0 })
+                    .ok_or("copy failed");
             }
             thread::sleep(Duration::from_millis(5));
         }

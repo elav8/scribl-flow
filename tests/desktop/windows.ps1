@@ -166,6 +166,18 @@ $log = Join-Path $env:RUNNER_TEMP 'scribl-diagnostics.txt'
 $env:SCRIBL_TIMINGS = '1'
 try {
   Write-Host "Native STA $([Threading.Thread]::CurrentThread.ApartmentState)"
+  # A busy default must surface the settings window and leave the owner's binding intact.
+  if (-not [DesktopCheck]::RegisterHotKey($form.Handle, 8080, 6, 32)) {
+    throw 'Could not reserve the default chord for the collision test'
+  }
+  try {
+    $app = Start-Process -FilePath $exe -PassThru
+    Wait-Desktop 'settings on busy shortcut' { (Get-ActiveProcess) -eq $app.Id } 12000
+    if ($app.HasExited) { throw 'Shortcut conflict killed the app' }
+  } finally {
+    if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+    if (-not [DesktopCheck]::UnregisterHotKey($form.Handle, 8080)) { throw 'Original binding was lost' }
+  }
   $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $log
   Pump-Desktop 3500
   if ($app.HasExited) { throw 'The tray process exited early' }
@@ -186,6 +198,8 @@ try {
   Write-Host "Idle main process CPU ms over 1250 ms $([math]::Round(($app.TotalProcessorTime - $cpu).TotalMilliseconds,2)), RSS $($app.WorkingSet64)"
 
   Start-Chord
+  # Service the Rich Edit's synchronous window messages immediately.
+  Pump-Desktop 20
   Wait-Desktop 'hold activation' { (Get-ActiveProcess) -eq $app.Id }
   Draw-Line ($cy - 25) $true
   Draw-Line ($cy + 25) $false
@@ -238,6 +252,7 @@ try {
   Send-ChordTap
   Wait-Desktop 'draft switch copy' { [Windows.Forms.Clipboard]::ContainsImage() }
   Pump-Desktop 420
+  Write-Host "Switched draft focused $($other.Focused), initial $($draft.Pastes), other $($other.Pastes)"
   if (-not $other.Focused -or $draft.Pastes -ne 2 -or $other.Pastes -ne 0) { throw 'Paste crossed drafts' }
   Test-Crop $false $false
 

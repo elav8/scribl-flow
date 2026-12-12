@@ -256,7 +256,7 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     let pixels = frame(screen);
     let draft = if inspect {
         receiver
-            .recv_timeout(Duration::from_millis(40).saturating_sub(started.elapsed()))
+            .recv_timeout(Duration::from_millis(60).saturating_sub(started.elapsed()))
             .ok()
             .flatten()
     } else {
@@ -554,6 +554,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
         thread::spawn(move || {
             let copied = Instant::now();
             let deadline = copied + Duration::from_millis(280);
+            let mut restored = false;
             loop {
                 thread::sleep(Duration::from_millis(12));
                 let eligible = {
@@ -569,11 +570,17 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
                 let current = platform::foreground();
                 if current != sheet.origin {
                     // Never wait through a switch to an unrelated application.
-                    if platform::app_or_unfocused(current) {
+                    if !restored && platform::app_or_unfocused(current) {
                         continue;
                     }
                     timing("foreground changed", copied);
                     break;
+                }
+                // Give the original window one event cycle to restore its
+                // child control. Any subsequent foreground change cancels.
+                if !restored {
+                    restored = true;
+                    continue;
                 }
                 if !platform::released(&binding) {
                     continue;
