@@ -14,7 +14,8 @@
     "check": "tsc --noEmit",
     "build": "pnpm check && vite build",
     "tauri": "tauri",
-    "test": "playwright test"
+    "test": "playwright test",
+    "bench": "node tests/bench/run.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0"
