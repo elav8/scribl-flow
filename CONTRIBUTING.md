@@ -55,6 +55,12 @@ Look in `src-tauri/target/<target>/release/bundle/` for the installer. Run `pnpm
 
 The text in `code-sessions/` is a historical conversation. For any future transcript, get the participants’ consent, export only visible messages and review the exact text before staging it. Keep raw logs, images, private links, personal details and credentials outside the repository.
 
+## Proposing a change
+
+Fork the repository and open a pull request against `develop`. The Mac and Windows jobs must pass before merge. A maintainer approves CI runs from external contributors. The push to `develop` builds the test installers from the merged commit.
+
 ## Reporting a problem
 
-Include the OS, display scale, exact gesture and expected clipboard result. Use synthetic designs and empty test drafts. Keep personal screenshots, clipboard contents, signing material and local paths out of issues, recordings and commits. Include a regression test for behavior changes. Open pull requests against `develop`.
+For security or privacy concerns, use the [private reporting instructions](SECURITY.md).
+
+Include the OS, display scale, exact gesture and expected clipboard result. Use synthetic designs and empty test drafts. Keep personal screenshots, clipboard contents, signing material and local paths out of issues, recordings and commits. Include a regression test for behavior changes.

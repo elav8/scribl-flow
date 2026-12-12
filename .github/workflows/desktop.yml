@@ -1,7 +1,9 @@
 name: Desktop
 on:
+  # Pull requests supply the two required checks. A separate push run
+  # packages the exact commit that reached the default branch.
   push:
-    branches: [develop, 'feat/**', 'fix/**']
+    branches: [develop]
   pull_request:
     branches: [develop]
   workflow_dispatch:
@@ -10,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: true
+  group: desktop-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   desktop:

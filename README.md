@@ -45,7 +45,7 @@ Check the outline for sensitive details. Screenshots can include nearby content.
 
 This is an early desktop build for macOS 14+ and Windows x64. Test installers live in [GitHub Actions](https://github.com/elav8/scribl-flow/actions/workflows/desktop.yml?query=branch%3Adevelop+event%3Apush). The Mac build uses a local ad hoc signature. The Windows installer is unsigned. Read the [install guide](docs/install.md) before opening either one.
 
-[Verification and limits](docs/verification.md) · [Changes](CHANGELOG.md) · [Report an issue](https://github.com/elav8/scribl-flow/issues)
+[Verification and limits](docs/verification.md) · [Changes](CHANGELOG.md) · [Report an issue](https://github.com/elav8/scribl-flow/issues) · [Report a security concern privately](SECURITY.md)
 
 ## How it started
 
