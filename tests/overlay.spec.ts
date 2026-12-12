@@ -1,9 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function setup(page: Page, options: { denied?: boolean; delay?: number; scale?: number; objects?: number[][] } = {}) {
+async function setup(page: Page, options: {
+  denied?: boolean; delay?: number; pause?: boolean; mac?: boolean; scale?: number; objects?: number[][]
+} = {}) {
   await page.goto('/tests/harness.html?overlay')
   await page.waitForFunction(() => window.testApp?.ready)
-  await page.evaluate(async ({ denied = false, delay = 0, scale = 1, objects = [] }) => {
+  await page.evaluate(async ({ denied = false, delay = 0, pause = false, mac = true, scale = 1, objects = [] }) => {
     const api = window.testApp
     const width = innerWidth * scale, height = innerHeight * scale
     const pixels = new Uint8Array(width * height * 4)
@@ -14,8 +16,9 @@ async function setup(page: Page, options: { denied?: boolean; delay?: number; sc
     objects.flat().forEach((value, i) => tail.setUint32(4 * i, value, true))
     api.pixels = packet
     api.delay = delay
+    api.pauseCapture = pause
     api.rejectCapture = denied
-    await api.gesture({ action: 'start', id: 1, mac: true, width, height, scale,
+    await api.gesture({ action: 'start', id: 1, mac, width, height, scale,
                         blank: false, prefs: structuredClone(api.state.prefs) })
   }, options)
 }
@@ -130,6 +133,27 @@ test('a captured Mac drag with a zero button mask keeps its full path until poin
   expect(centerRed.slice(26,206)).toEqual(Array(180).fill(true))
 })
 
+test('Mac Control-click drawing keeps the path when AppKit reports a secondary button', async ({page}) => {
+  await setup(page)
+  await page.locator('#ink').evaluate(canvas => {
+    for (const name of ['pointerdown', 'pointermove', 'pointerup']) {
+      canvas.addEventListener(name, event => {
+        const pointer = event as PointerEvent
+        if (!pointer.buttons && name !== 'pointerup') return
+        Object.defineProperties(pointer, {
+          ctrlKey: {value: true}, button: {value: name === 'pointermove' ? -1 : 2},
+          buttons: {value: name === 'pointerup' ? 0 : 2},
+        })
+      }, {capture: true})
+    }
+  })
+  await drag(page, 200, 260, 420, 260)
+  await finish(page)
+  const {w, h, centerRed} = await inspect(page)
+  expect([w, h]).toEqual([272, 52])
+  expect(centerRed.slice(26, 246)).toEqual(Array(220).fill(true))
+})
+
 test('a drag that began just before activation draws from the first observed point', async ({ page }) => {
   await page.goto('/tests/harness.html?overlay')
   await page.waitForFunction(() => window.testApp?.ready)
@@ -175,6 +199,47 @@ test('finishing before the screen arrives still uses the same contextual frame',
   expect(counts.screen).toBeGreaterThan(50000)
   expect(counts.red).toBeGreaterThan(1)
   expect(copies).toBe(1)
+})
+
+test('a late screen denial keeps the ink editable until the user confirms Blank', async ({page}) => {
+  await setup(page, {denied: true, pause: true})
+  await page.mouse.click(190, 240)
+  await finish(page)
+  await page.evaluate(() => window.testApp.resumeCapture!())
+  await page.waitForFunction(() => window.testApp.commands.some(c => c === 'complete' || c === 'retry_export'))
+  expect(await page.evaluate(() => window.testApp.outputs.length)).toBe(0)
+  await expect(page.locator('#grant')).toBeVisible()
+  await expect(page.locator('.notice')).toContainText('Copy again')
+  await expect(page.locator('#copy')).toBeEnabled()
+  await expect(page.locator('#use-blank')).toHaveAttribute('aria-pressed', 'true')
+  await page.mouse.click(290, 240)
+  await finish(page)
+  const { w, h, counts, copies } = await inspect(page)
+  expect([w, h, copies]).toEqual([152, 52, 1])
+  expect(counts.screen + counts.guide).toBe(0)
+  expect(counts.white).toBeGreaterThan(7000)
+})
+
+test('explicit Blank copies even if screen access is still pending', async ({page}) => {
+  await setup(page, {denied: true, pause: true})
+  await page.keyboard.press('b')
+  await page.mouse.click(180, 175)
+  await finish(page)
+  const { copies, counts } = await inspect(page)
+  await page.evaluate(() => window.testApp.resumeCapture!())
+  expect(copies).toBe(1)
+  expect(counts.screen).toBe(0)
+  await expect(page.locator('.tools')).toBeHidden()
+  await expect(page.locator('#grant')).toBeHidden()
+})
+
+test('invalid object bounds cannot extend a crop outside the intended area', async ({page}) => {
+  await setup(page, {objects: [[0, 0, 4000, 5000], [200, 200, 100, 80]]})
+  await page.mouse.click(180, 175)
+  await finish(page)
+  const { w, h, counts } = await inspect(page)
+  expect([w, h]).toEqual([52, 52])
+  expect(counts.screen).toBeGreaterThan(2600)
 })
 
 for (const failure of ['encode', 'clipboard']) {
@@ -230,6 +295,35 @@ test('keyboard actions work when a device sends the character without a scan cod
   await finish(page)
   expect((await inspect(page)).counts.screen).toBe(0)
 })
+
+for (const mac of [true, false]) {
+  test(`redo and remapped keys leave ink intact on ${mac ? 'Mac' : 'Windows'}`, async ({page}) => {
+    await setup(page, {mac, objects: [[100,100,270,290],[440,100,610,290]]})
+    await page.mouse.click(170, 220)
+    await page.mouse.click(495, 220)
+    const guide = page.locator('#guide')
+    await expect.poll(async () => (await guide.boundingBox())?.width).toBe(556)
+    await page.keyboard.press(mac ? 'Meta+Shift+z' : 'Control+Shift+z')
+    expect((await guide.boundingBox())?.width).toBe(556)
+    await page.evaluate(mac => {
+      const mod = mac ? {metaKey:true} : {ctrlKey:true}
+      for (const event of [
+        {key:'z', code:'KeyZ', altKey:true, ...mod},
+        {key:'y', code:'KeyZ', ...mod},
+        {key:'w', code:'KeyZ', ...mod},
+        {key:'x', code:'KeyB'},
+      ]) document.dispatchEvent(new KeyboardEvent('keydown', event))
+    }, mac)
+    await expect(page.locator('#use-screen')).toHaveAttribute('aria-pressed', 'true')
+    expect((await guide.boundingBox())?.width).toBe(556)
+    await page.evaluate(mac => document.dispatchEvent(new KeyboardEvent('keydown',
+      {key:'z', code:'KeyY', metaKey:mac, ctrlKey:!mac})), mac)
+    await finish(page)
+    const {w,h,counts} = await inspect(page)
+    expect([w,h]).toEqual([216,236])
+    expect(counts.red).toBeGreaterThan(1)
+  })
+}
 
 test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {
   await setup(page, { delay: 300 })

@@ -420,6 +420,33 @@ fn test_multi_part_staggered_logos_on_gradient_background() {
 }
 
 #[test]
+fn dense_text_keeps_the_padded_ink_fallback() {
+    // Synthetic stem-and-bar glyphs give this page regular text rhythm
+    // without relying on installed fonts or including a real document.
+    for (paper, ink) in [
+        ([252, 252, 252], [48, 54, 58]),
+        ([21, 25, 30], [219, 224, 230]),
+    ] {
+        let mut c = Canvas::new(960, 640, paper);
+        for row in 0..25 {
+            let y = 16 + row * 24;
+            for col in 0..(88 - row * 7 % 20) {
+                if (col + row) % 7 == 0 {
+                    continue;
+                }
+                let x = 24 + col * 10;
+                let top = y + (col + row) % 3 * 2;
+                c.fill_rect(x, top, x + 2, y + 14, ink);
+                c.fill_rect(x, top, x + 7, top + 2, ink);
+                c.fill_rect(x, y + 8, x + 6, y + 10, ink);
+            }
+        }
+        let boxes = detect(c.w, c.h, &c.rgba);
+        assert!(boxes.is_empty(), "unexpected page expansion: {boxes:?}");
+    }
+}
+
+#[test]
 fn test_busy_noise_clutter_and_oversized_fallback_empty() {
     // A: Deterministic pseudo-random pixel static.
     let w = 400u32;

@@ -42,7 +42,7 @@ function render(ctx: CanvasRenderingContext2D, path: Stroke, start: number, end:
 export class Paper {
   readonly ctx: CanvasRenderingContext2D
   readonly strokes: Stroke[] = []
-  private active: { pointer: number; path: Stroke; rendered: number; zeroMask: boolean } | null = null
+  private active: { pointer: number; path: Stroke; rendered: number; zeroMask: boolean; rect: DOMRect } | null = null
   private frame = 0
   private recoverDrag = false
   private sx = 1
@@ -68,7 +68,8 @@ export class Paper {
       // Some Mac input sources report buttons=0 even on pointerdown.
       // Trust only an explicit down with capture for that kind of drag.
       const zeroMask = this.mac && e.type === 'pointerdown' && e.buttons === 0 && canvas.hasPointerCapture(e.pointerId)
-      this.active = { pointer: e.pointerId, path, rendered: 0, zeroMask }
+      // The pad stays fixed during a drag. Avoid a layout read per coalesced sample.
+      this.active = { pointer: e.pointerId, path, rendered: 0, zeroMask, rect: canvas.getBoundingClientRect() }
       for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
       this.flush(false)
@@ -124,6 +125,7 @@ export class Paper {
     this.canvas.width = width
     this.canvas.height = height
     const box = this.canvas.getBoundingClientRect()
+    if (this.active) this.active.rect = box
     this.sx = width / (box.width || width || 1)
     this.sy = height / (box.height || height || 1)
     this.ctx.setTransform(this.sx, 0, 0, this.sy, 0, 0)
@@ -131,8 +133,7 @@ export class Paper {
   }
 
   private add(e: PointerEvent) {
-    const points = this.active!.path.points
-    const rect = this.canvas.getBoundingClientRect()
+    const { path: { points }, rect } = this.active!
     const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left))
     const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top))
     const prev = points.at(-1)

@@ -18,6 +18,8 @@ const harness = {
   ready: false,
   pixels: new Uint8Array(0),
   rejectCapture: false,
+  pauseCapture: false,
+  resumeCapture: undefined as (() => void) | undefined,
   rejectCopy: false,
   delay: 0,
 }
@@ -40,6 +42,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === 'overlay_ready') harness.ready = true
   if (cmd === 'snapshot') {
     const frame = harness.pixels.slice()
+    if (harness.pauseCapture) await new Promise<void>(resolve => { harness.resumeCapture = resolve })
     if (harness.delay) await new Promise(r => setTimeout(r, harness.delay))
     if (harness.rejectCapture) throw 'denied'
     return frame.buffer

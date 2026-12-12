@@ -139,7 +139,9 @@ export async function overlay(root: HTMLElement) {
       const u32 = (i: number) => data.getUint32(i, true)
       const objects: Rect[] = []
       for (let i = 0; i < extra; i += 16) {
-        objects.push([u32(i), u32(i + 4), u32(i + 8), u32(i + 12)])
+        const l = u32(i), t = u32(i + 4), r = u32(i + 8), b = u32(i + 12)
+        // A malformed suggestion must never expand what the user copies.
+        if (l < r && t < b && r <= s.width && b <= s.height) objects.push([l, t, r, b])
       }
       s.crop = new Crop(s.width, s.height, paper.scale, objects)
       screen.width = s.width
@@ -150,7 +152,8 @@ export async function overlay(root: HTMLElement) {
       if (s !== sheet) return
       s.failed = true
       const denied = s.mac && String(error) === 'denied'
-      message(denied ? 'Drawing on blank.' : 'Screen unavailable. Drawing on blank.', denied)
+      const warning = denied ? 'Drawing on blank.' : 'Screen unavailable. Drawing on blank.'
+      message(s.done && !s.blank ? 'Screen unavailable. Copy again to keep your ink on white.' : warning, denied)
     }
     choose(s.blank)
   }
@@ -182,6 +185,18 @@ export async function overlay(root: HTMLElement) {
     void invoke('cancel_session', { id })
   }
 
+  async function resumeDrawing(s: Sheet, error?: string) {
+    // Retire this export's native timeout before enabling another attempt.
+    try { await invoke('retry_export', { id: s.id }) }
+    catch { if (s === sheet) cancel(); return }
+    if (s !== sheet) return
+    if (error) message(error)
+    s.done = false
+    paper.enabled = true
+    tools.hidden = false
+    updateGuide()
+  }
+
   async function finish(s: Sheet) {
     if (s.done) return
     s.done = true
@@ -191,6 +206,9 @@ export async function overlay(root: HTMLElement) {
     if (!s.blank && !s.loaded && !s.failed) {
       await s.frame
       if (s !== sheet) return
+      // Copy was requested on Screen. If capture failed while we waited,
+      // let the user inspect the fallback and choose whether to copy it.
+      if (s.failed) return resumeDrawing(s)
       // A slow capture may have just grown the guide. Let it reach the display.
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     }
@@ -216,16 +234,7 @@ export async function overlay(root: HTMLElement) {
       if (s === sheet) reset()
     } catch {
       if (s !== sheet) return
-      // Encoding failures happen before native delivery can claim the image.
-      // Reopen the same session and retire its timeout before enabling Copy.
-      try { await invoke('retry_export', { id: s.id }) }
-      catch { if (s === sheet) cancel(); return }
-      if (s !== sheet) return
-      message('Could not copy. Try again or press Esc to cancel.')
-      s.done = false
-      paper.enabled = true
-      tools.hidden = false
-      updateGuide()
+      await resumeDrawing(s, 'Could not copy. Try again or press Esc to cancel.')
     } finally { out.width = out.height = 0 }
   }
 
@@ -273,14 +282,16 @@ export async function overlay(root: HTMLElement) {
   document.addEventListener('keydown', e => {
     if (!sheet || e.repeat) return
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return }
-    if (sheet.done) return
-    // Some WebView2 keyboards provide a character without a physical scan code.
-    const key = e.key.toLowerCase()
-    if ((e.code === 'KeyB' || key === 'b') && !e.altKey && !e.metaKey) {
+    if (sheet.done || e.isComposing) return
+    // Respect the active layout. Some webviews omit the scan code, others
+    // supply a control character while the shortcut modifiers are held.
+    const code = e.key.length === 1 && e.key.charCodeAt(0) >= 32 ? 'Key' + e.key.toUpperCase() : e.code
+    if (code === 'KeyB' && !e.altKey && !e.metaKey) {
       e.preventDefault()
       choose(!sheet.blank)
     }
-    if ((e.code === 'KeyZ' || key === 'z') && (sheet.mac ? e.metaKey : e.ctrlKey)) {
+    const undoModifier = sheet.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    if (code === 'KeyZ' && undoModifier && !e.shiftKey && !e.altKey) {
       e.preventDefault()
       paper.undo()
     }

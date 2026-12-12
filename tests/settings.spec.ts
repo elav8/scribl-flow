@@ -49,6 +49,22 @@ test('shortcut recorder handles conflict, cancel, successful rebind and preferen
   })
 })
 
+test('a conflicting shortcut stays visible when another preference is queued', async ({page}) => {
+  await page.goto('/tests/harness.html?settings#windows')
+  await page.locator('#keys').click()
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {key:'x', code:'KeyX', ctrlKey:true}))
+    document.querySelector<HTMLInputElement>('[name=login]')!.click()
+  })
+  await expect.poll(() => page.evaluate(() => window.testApp.state.prefs.login)).toBe(true)
+  await expect(page.locator('#hint')).toContainText('in use')
+  await expect(page.locator('#keys')).toHaveAccessibleName('Shortcut Control + Shift + Space')
+  await page.locator('#keys').click()
+  await page.keyboard.press('Control+Alt+f')
+  await expect(page.locator('#keys')).toHaveAccessibleName('Shortcut Control + Alt + F')
+  await expect(page.locator('#hint')).not.toContainText('in use')
+})
+
 test('Draw Mode opens from the hint and optional paste access is requested only on click', async ({page}) => {
   await page.goto('/tests/harness.html?settings')
   const allow = page.getByRole('button', {name:'Allow access…'})

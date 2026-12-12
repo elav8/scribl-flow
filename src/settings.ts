@@ -35,7 +35,7 @@ export async function settings(root: HTMLElement) {
         </label>
         <div class="row shortcut">
           <span id="label">Shortcut</span>
-          <button id="keys" aria-labelledby="label chord" aria-describedby="hint"><span id="chord"></span></button>
+          <button id="keys" aria-describedby="hint"><span id="chord"></span></button>
         </div>
         <div id="hint" role="status"></div>
         <div class="row paste">
@@ -69,6 +69,7 @@ export async function settings(root: HTMLElement) {
   let playing = false
   let recording = false
   let pending = 0
+  const saveErrors = new Map<string, string>()
   let queued = Promise.resolve()
   const pen = () => ({
     color: colors.find(r => r.checked)?.value ?? state.prefs.color,
@@ -127,6 +128,12 @@ export async function settings(root: HTMLElement) {
       cap.textContent = part
       chord.append(cap)
     }
+    const spoken = state.prefs.shortcut.split('+').map(key => {
+      if (key === 'Super') return state.mac ? 'Command' : 'Windows'
+      if (key === 'Alt' && state.mac) return 'Option'
+      return key.replace(/^(?:Key|Digit)/, '')
+    })
+    shortcut.setAttribute('aria-label', recording ? 'Shortcut. Press keys…' : 'Shortcut ' + spoken.join(' + '))
     const explanation = message || (recording ? 'Use a modifier and a key. Esc cancels.' : state.warning)
     if (explanation) hint.textContent = explanation
     else hint.replaceChildren('Press for ', draw, '. Press again to copy.')
@@ -149,12 +156,16 @@ export async function settings(root: HTMLElement) {
   function change(patch: Partial<Preferences>) {
     pending++
     queued = queued.then(async () => {
-      let error = ''
-      try { state = await invoke<Settings>('configure', { patch }) }
-      catch (e) { error = String(e) }
+      try {
+        state = await invoke<Settings>('configure', { patch })
+        for (const field of Object.keys(patch)) saveErrors.delete(field)
+      } catch (e) {
+        for (const field of Object.keys(patch)) saveErrors.set(field, String(e))
+      }
       if (!--pending) {
         sync()
-        if (error) showShortcut(error)
+        if (saveErrors.size) showShortcut(saveErrors.values().next().value)
+        saveErrors.clear()
       }
     })
   }

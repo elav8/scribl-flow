@@ -45,6 +45,8 @@ This installer is unsigned. [Microsoft Defender SmartScreen](https://learn.micro
 
 Focus a disposable draft that accepts images. Tap **Control + Shift + D** on Mac or **Ctrl + Shift + Space** on Windows, press **B**, draw a smiley and tap the same shortcut. The result should be a tightly cropped white image. Paste it manually if the destination did not receive it.
 
+If you finish on Screen while capture is still pending and the capture fails, your ink stays open on white. Check the sketch and press the shortcut again to copy it, or press **Esc** to discard it.
+
 If the shortcut is occupied, click the shortcut in settings and press a new combination. You can also start a sketch by clicking **Draw Mode** under the shortcut. The sample pad only previews the pen.
 
 ## Updating and uninstalling
