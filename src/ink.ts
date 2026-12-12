@@ -20,7 +20,7 @@ function mid([x, y]: Point, [a, b]: Point): Point {
   return [(x + a) / 2, (y + b) / 2]
 }
 
-// The same segment routine paints the live pen, undo replay and settings sample.
+// A single segment routine paints both live ink and undo replay.
 function render(ctx: CanvasRenderingContext2D, path: Stroke, start: number, end: boolean) {
   const { points: p } = path
   if (!p.length) return
@@ -37,10 +37,6 @@ function render(ctx: CanvasRenderingContext2D, path: Stroke, start: number, end:
   }
   if (end) ctx.lineTo(...p[p.length - 1]!)
   ctx.stroke()
-}
-
-export function sample(ctx: CanvasRenderingContext2D, path: Stroke) {
-  render(ctx, path, 0, true)
 }
 
 export class Paper {
@@ -127,7 +123,7 @@ export class Paper {
 
   private repaint() {
     this.ctx.clearRect(0, 0, this.canvas.width / this.sx, this.canvas.height / this.sy)
-    for (const path of this.strokes) sample(this.ctx, path)
+    for (const path of this.strokes) render(this.ctx, path, 0, true)
     this.changed()
   }
 

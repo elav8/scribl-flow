@@ -15,7 +15,8 @@
     "build": "pnpm check && vite build",
     "tauri": "tauri",
     "test": "playwright test",
-    "bench": "node tests/bench/run.mjs"
+    "bench": "node tests/bench/run.mjs",
+    "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0"

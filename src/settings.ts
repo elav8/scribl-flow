@@ -1,8 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { Paper, sample, type Point } from './ink'
+import { Paper } from './ink'
 import { element, keys, record, swatches, type Preferences, type Settings } from './model'
-import { star } from './star'
+import markSource from '../assets/mark.svg?raw'
+
+const svg = new DOMParser().parseFromString(markSource, 'image/svg+xml')
+const mark = new Path2D(svg.querySelector('path')!.getAttribute('d')!)
 
 const help = 'Hold for a quick sketch. Tap for Draw Mode.'
 
@@ -80,19 +83,26 @@ export async function settings(root: HTMLElement) {
   function renderSample() {
     if (playing) return
     const ctx = paper.ctx
-    const scale = pad.clientWidth / 260
+    const scale = Math.min(pad.clientWidth / 240, (pad.clientHeight - 20) / 112)
     const marker = pen()
     const dark = matchMedia('(prefers-color-scheme: dark)').matches
     const [r, g, b] = marker.color.slice(1).match(/../g)!.map(s => parseInt(s, 16))
     const brightness = 0.213 * r! + 0.715 * g! + 0.072 * b!
     ctx.clearRect(0, 0, pad.clientWidth, pad.clientHeight)
-    for (const path of star) {
-      const points = path.map(([x,y]): Point => [x * scale, y * scale])
-      if (dark ? brightness < 78 : brightness > 174) {
-        sample(ctx, { points, color: dark ? '#ebeff7b3' : '#1c202885', size: marker.size + 1.8 })
-      }
-      sample(ctx, { ...marker, points })
+    ctx.save()
+    ctx.translate(pad.clientWidth / 2, pad.clientHeight / 2)
+    ctx.scale(scale, scale)
+    ctx.translate(-103, -62)
+    ctx.lineCap = ctx.lineJoin = 'round'
+    if (dark ? brightness < 78 : brightness > 174) {
+      ctx.strokeStyle = dark ? '#ebeff7b3' : '#1c202885'
+      ctx.lineWidth = (marker.size + 1.8) / scale
+      ctx.stroke(mark)
     }
+    ctx.strokeStyle = marker.color
+    ctx.lineWidth = marker.size / scale
+    ctx.stroke(mark)
+    ctx.restore()
     clear.disabled = false
   }
 
