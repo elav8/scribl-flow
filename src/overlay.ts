@@ -13,7 +13,6 @@ type Sheet = Start & {
   loaded: boolean
   failed: boolean
   frame: Promise<void>
-  objects: Rect[]
   crop: Crop
 }
 
@@ -132,10 +131,20 @@ export async function overlay(root: HTMLElement) {
     try {
       const buffer = await invoke<ArrayBuffer>('snapshot', { id: s.id })
       if (s !== sheet) return
-      if (buffer.byteLength !== s.width * s.height * 4) throw Error('size')
+      // A frame is exactly RGBA followed by 0–32 little-endian rectangles.
+      const bytes = s.width * s.height * 4
+      const extra = buffer.byteLength - bytes
+      if (extra < 0 || extra > 512 || extra % 16) throw Error('size')
+      const data = new DataView(buffer, bytes)
+      const u32 = (i: number) => data.getUint32(i, true)
+      const objects: Rect[] = []
+      for (let i = 0; i < extra; i += 16) {
+        objects.push([u32(i), u32(i + 4), u32(i + 8), u32(i + 12)])
+      }
+      s.crop = new Crop(s.width, s.height, paper.scale, objects)
       screen.width = s.width
       screen.height = s.height
-      context(screen).putImageData(new ImageData(new Uint8ClampedArray(buffer), s.width, s.height), 0, 0)
+      context(screen).putImageData(new ImageData(new Uint8ClampedArray(buffer, 0, bytes), s.width, s.height), 0, 0)
       s.loaded = true
     } catch (error) {
       if (s !== sheet) return
@@ -150,7 +159,7 @@ export async function overlay(root: HTMLElement) {
     reset()
     const { width, height, scale } = event
     const s: Sheet = { ...event, done: false, loaded: false, failed: false,
-      objects: [], frame: Promise.resolve(), crop: new Crop(width, height, [scale, scale], []) }
+      frame: Promise.resolve(), crop: new Crop(width, height, [scale, scale], []) }
     tools.style.left = tools.style.top = ''
     root.style.width = width / scale + 'px'
     root.style.height = height / scale + 'px'
@@ -162,6 +171,7 @@ export async function overlay(root: HTMLElement) {
     tools.hidden = !s.draw
     setPen()
     choose(s.blank)
+    void invoke('present', { id: s.id }).catch(() => { if (s === sheet) cancel() })
     s.frame = capture(s)
   }
 
@@ -178,7 +188,12 @@ export async function overlay(root: HTMLElement) {
     paper.enabled = false
     paper.seal()
     if (!paper.strokes.length) return cancel()
-    if (!s.blank) await s.frame
+    if (!s.blank && !s.loaded && !s.failed) {
+      await s.frame
+      if (s !== sheet) return
+      // A slow capture may have just grown the guide. Let it reach the display.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }
     if (s !== sheet) return
     const bounds = s.crop.bounds(paper.strokes, s.blank)
     if (!bounds) return cancel()
@@ -216,12 +231,6 @@ export async function overlay(root: HTMLElement) {
       case 'draw': tools.hidden = false; sheet.draw = true; break
       case 'finish': void finish(sheet); break
       case 'cancel': reset(); break
-      case 'objects':
-        if (sheet.done) return
-        sheet.objects = event.bounds
-        sheet.crop = new Crop(sheet.width, sheet.height, paper.scale, event.bounds)
-        updateGuide()
-        break
     }
   }
 
@@ -261,7 +270,7 @@ export async function overlay(root: HTMLElement) {
     if (!sheet || e.repeat) return
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return }
     if (sheet.done) return
-    if (e.code === 'KeyB' && !e.altKey && !e.metaKey && !e.ctrlKey) {
+    if (e.code === 'KeyB' && (!sheet.draw || (!e.altKey && !e.metaKey && !e.ctrlKey))) {
       e.preventDefault()
       choose(!sheet.blank)
     }

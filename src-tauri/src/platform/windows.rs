@@ -53,15 +53,16 @@ pub fn display() -> Result<Display, &'static str> {
 pub fn position(window: &WebviewWindow, display: Display) -> Result<(), &'static str> {
     let hwnd = window.hwnd().map_err(|_| "window unavailable")?;
     unsafe {
-        // Move across the DPI boundary first, then commit the physical size.
+        // Cross a DPI boundary using a small rect wholly inside the new
+        // monitor, then commit its physical dimensions after WM_DPICHANGED.
         SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
             display.x,
             display.y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
+            16,
+            16,
+            SWP_NOACTIVATE,
         )
         .map_err(|_| "monitor unavailable")?;
         SetWindowPos(
@@ -234,8 +235,33 @@ pub fn draft(origin: Origin) -> Option<Draft> {
     let result = windows_focus::current()?;
     (foreground() == origin).then_some(result)
 }
-pub fn paste(draft: &Draft, sequence: u64) -> bool {
-    windows_focus::paste_if_unchanged(draft, sequence as u32)
+pub fn app_or_unfocused(origin: Origin) -> bool {
+    origin.0 == 0 || origin.1 == std::process::id()
+}
+pub fn released(binding: &str) -> bool {
+    let trigger = match binding.rsplit('+').next() {
+        Some("Space") => VK_SPACE,
+        Some(code) if code.starts_with("Key") || code.starts_with("Digit") => {
+            VIRTUAL_KEY(u16::from(*code.as_bytes().last().expect("validated key")))
+        }
+        _ => return false,
+    };
+    modifiers() == 0
+        && ![
+            VK_LBUTTON,
+            VK_RBUTTON,
+            VK_MBUTTON,
+            VK_XBUTTON1,
+            VK_XBUTTON2,
+            VK_V,
+            VK_RETURN,
+            trigger,
+        ]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(key.0.into()) < 0 })
+}
+pub fn paste(draft: &Draft, sequence: u64, binding: &str) -> bool {
+    windows_focus::paste_if_unchanged(draft, sequence as u32, binding)
 }
 
 // Prepare the PNG and bitmap before opening or replacing the user's clipboard.

@@ -37,6 +37,9 @@ impl Session {
         if self.down.is_some() {
             return None; // key repeat
         }
+        if !matches!(self.phase, Phase::Idle | Phase::Drawing) {
+            return None;
+        }
         self.down = Some(now);
         match self.phase {
             Phase::Idle => {
@@ -47,6 +50,10 @@ impl Session {
             Phase::Drawing => self.finish(self.serial),
             _ => None,
         }
+    }
+
+    pub fn binding_changed(&mut self) {
+        self.down = None;
     }
 
     pub fn release(&mut self, now: Instant) -> Option<Effect> {
@@ -189,6 +196,37 @@ mod tests {
         assert!(s.cancel(2)); // Escape while waiting for pixels
         assert!(!s.claim(2));
         assert_eq!(s.current(), None);
+    }
+
+    #[test]
+    fn ignored_press_during_export_cannot_latch_the_next_gesture() {
+        let mut session = Session::default();
+        let now = Instant::now();
+        assert_eq!(session.draw(), Some(1));
+        assert_eq!(session.finish(1), Some(Finish(1)));
+        assert_eq!(session.press(now), None);
+        assert!(session.claim(1));
+        assert_eq!(session.press(now), None);
+        assert!(session.complete(1));
+        assert_eq!(session.press(now), Some(Start(2)));
+        session.cancel(2);
+        session.binding_changed();
+        assert_eq!(session.draw(), Some(3));
+        assert!(!session.latest_completed(1));
+    }
+
+    #[test]
+    fn failed_copy_preserves_a_retryable_session() {
+        let mut session = Session::default();
+        let id = session.draw().unwrap();
+        session.finish(id);
+        assert!(session.claim(id));
+        session.retry(id);
+        assert!(session.drawing());
+        assert!(!session.claim(id));
+        assert_eq!(session.finish(id), Some(Finish(id)));
+        assert!(session.claim(id));
+        assert!(session.complete(id));
     }
 
     #[test]

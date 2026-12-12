@@ -119,7 +119,13 @@ pub fn configure(app: AppHandle, window: WebviewWindow, patch: Patch) -> Cmd<Set
     {
         return Err("invalid preferences");
     }
-    state.config.change(&app, patch)
+    let previous = state.config.bound;
+    let result = state.config.change(&app, patch)?;
+    if state.config.bound != previous {
+        state.session.binding_changed();
+        state.press_epoch = state.press_epoch.wrapping_add(1);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -150,7 +156,7 @@ pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Resp
         (sheet.pixels.take().ok_or("consumed")?, sheet.screen)
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let rgba = pixels
+        let mut rgba = pixels
             .recv_timeout(Duration::from_secs(4))
             .map_err(|_| "frame expired")??;
         if lock_current(&app) != Some(id) {
@@ -160,11 +166,12 @@ pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Resp
         if lock_current(&app) != Some(id) {
             return Err("expired");
         }
-        let _ = app.emit_to(
-            "overlay",
-            "gesture",
-            json!({"action":"objects", "id":id, "bounds":objects}),
-        );
+        // Transport bounds and pixels in one response. There is no separate
+        // event that can overtake a release or be lost while the window wakes.
+        rgba.reserve_exact(objects.len() * 16);
+        for value in objects.into_iter().flatten() {
+            rgba.extend_from_slice(&value.to_le_bytes());
+        }
         Ok(Response::new(rgba))
     })
     .await
@@ -191,6 +198,7 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     let overlay = window(app, "overlay");
     let (sender, receiver) = mpsc::channel();
     let inspect = prefs.paste && platform::paste_access();
+    let started = Instant::now();
     if inspect {
         // Never block a shortcut indefinitely waiting for an accessibility provider.
         thread::spawn(move || {
@@ -199,17 +207,17 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     }
     close_settings(app);
     platform::position(&overlay, screen)?;
+    // Overlap capture with the accessibility check.
+    let pixels = frame(screen);
     let draft = if inspect {
         receiver
-            .recv_timeout(Duration::from_millis(30))
+            .recv_timeout(Duration::from_millis(40).saturating_sub(started.elapsed()))
             .ok()
             .flatten()
     } else {
         None
     };
-    // Reserve a generation before any capture can finish. Snapshot requests
-    // consume their receiver once and cannot access frames from other sessions.
-    let pixels = frame(screen);
+    // The view can request this frame only once.
     lock(app).sheet = Some(Sheet {
         id,
         origin,
@@ -222,10 +230,21 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
         "action":"start", "id":id, "width":screen.width, "height":screen.height, "scale":screen.scale,
         "draw":draw, "prefs":prefs, "mac":cfg!(target_os="macos"), "blank":false
     })).map_err(|_| "renderer unavailable")?;
-    overlay.show().map_err(|_| "window unavailable")?;
-    overlay
-        .set_focus()
-        .map_err(|_| "cannot focus drawing window")?;
+    Ok(())
+}
+
+// Do not put an inert webview between a click and the user's document.
+#[tauri::command]
+pub fn present(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
+    from(&window, "overlay")?;
+    main_thread(&app, move |app| {
+        if lock_current(app) != Some(id) {
+            return;
+        }
+        if window.show().and_then(|_| window.set_focus()).is_err() {
+            cancel(app, id, true);
+        }
+    });
     Ok(())
 }
 
@@ -352,12 +371,12 @@ fn cancel(app: &AppHandle, id: Id, restore: bool) {
         state.sheet.take()
     };
     emit(app, id, "cancel");
-    let _ = window(app, "overlay").hide();
     if restore {
         if let Some(s) = sheet {
             platform::restore(s.origin);
         }
     }
+    let _ = window(app, "overlay").hide();
 }
 
 #[tauri::command]
@@ -421,9 +440,13 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             return Err(error);
         }
     };
-    let _ = window.hide();
     platform::restore(sheet.origin);
-    lock(&app).session.complete(id);
+    let _ = window.hide();
+    let binding = {
+        let mut state = lock(&app);
+        state.session.complete(id);
+        state.config.prefs.shortcut.clone()
+    };
     if let Some(draft) = sheet.draft {
         // Hold modifiers can outlive the trigger key. Wait briefly for their
         // release and for focus to return. Never replay paste after a new sketch.
@@ -431,16 +454,29 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             let deadline = Instant::now() + Duration::from_millis(280);
             loop {
                 thread::sleep(Duration::from_millis(12));
-                if Instant::now() >= deadline || !lock(&app).session.latest_completed(id) {
+                let eligible = {
+                    let state = lock(&app);
+                    state.session.latest_completed(id)
+                        && state.config.prefs.paste
+                        && state.config.prefs.shortcut == binding
+                };
+                if Instant::now() >= deadline || !eligible {
                     break;
                 }
-                if platform::modifiers() != 0 {
+                let current = platform::foreground();
+                if current != sheet.origin {
+                    // Never wait through a switch to an unrelated application.
+                    if platform::app_or_unfocused(current) {
+                        continue;
+                    }
+                    break;
+                }
+                if !platform::released(&binding) {
                     continue;
                 }
-                if platform::foreground() == sheet.origin {
-                    platform::paste(&draft, sequence);
-                    break;
-                }
+                // No retry after the identity check or any native paste attempt.
+                platform::paste(&draft, sequence, &binding);
+                break;
             }
         });
     }

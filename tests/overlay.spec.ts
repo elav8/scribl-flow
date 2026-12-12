@@ -1,14 +1,18 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function setup(page: Page, options: { draw?: boolean; denied?: boolean; delay?: number; scale?: number } = {}) {
+async function setup(page: Page, options: { draw?: boolean; denied?: boolean; delay?: number; scale?: number; objects?: number[][] } = {}) {
   await page.goto('/tests/harness.html?overlay')
   await page.waitForFunction(() => window.testApp?.ready)
-  await page.evaluate(async ({ draw = true, denied = false, delay = 0, scale = 1 }) => {
+  await page.evaluate(async ({ draw = true, denied = false, delay = 0, scale = 1, objects = [] }) => {
     const api = window.testApp
     const width = innerWidth * scale, height = innerHeight * scale
     const pixels = new Uint8Array(width * height * 4)
     for (let p = 0; p < pixels.length; p += 4) pixels.set([35, 45, 90, 255], p)
-    api.pixels = pixels
+    const packet = new Uint8Array(pixels.length + objects.length * 16)
+    packet.set(pixels)
+    const tail = new DataView(packet.buffer, pixels.length)
+    objects.flat().forEach((value, i) => tail.setUint32(4 * i, value, true))
+    api.pixels = packet
     api.delay = delay
     api.rejectCapture = denied
     await api.gesture({ action: 'start', id: 1, mac: true, draw, width, height, scale,
@@ -77,8 +81,7 @@ test('a quick release includes the tip of an active drag, one crop and no contro
 })
 
 test('screen and blank switch reversibly while preserving marks and crop context', async ({ page }) => {
-  await setup(page)
-  await page.evaluate(() => window.testApp.gesture({ action: 'objects', id: 1, bounds: [[150,150,330,330],[500,150,680,330]] }))
+  await setup(page, { objects: [[150,150,330,330],[500,150,680,330]] })
   await drag(page, 190, 240, 210, 265)
   const guide = page.locator('#guide')
   const size = async () => (await guide.boundingBox())!.width
@@ -101,6 +104,27 @@ test('screen and blank switch reversibly while preserving marks and crop context
   expect(counts.red).toBeGreaterThan(20)
   expect(counts.blue).toBeGreaterThan(2500)
   expect(counts.white).toBeGreaterThan(9000)
+})
+
+test('release before the screen arrives still uses the same contextual frame', async ({ page }) => {
+  await setup(page, { draw: false, delay: 350, objects: [[90,120,280,300]] })
+  await page.mouse.click(170, 221)
+  await finish(page)
+  const { w, h, counts, copies } = await inspect(page)
+  expect([w,h]).toEqual([236,226])
+  expect(counts.screen).toBeGreaterThan(50000)
+  expect(counts.red).toBeGreaterThan(1)
+  expect(copies).toBe(1)
+})
+
+test('B switches a quick sketch even with shortcut modifiers down', async ({ page }) => {
+  await setup(page, { draw: false, objects: [[100,120,310,330]] })
+  await page.keyboard.press('Control+Shift+b')
+  await page.mouse.click(170, 221)
+  await finish(page)
+  const { w, h, counts } = await inspect(page)
+  expect([w,h]).toEqual([52,52])
+  expect(counts.screen).toBe(0)
 })
 
 test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {

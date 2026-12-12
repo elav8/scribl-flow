@@ -67,7 +67,7 @@ int sf_capture(SFDisplay display, uint8_t *pixels) {
         if (!CGPreflightScreenCaptureAccess()) return 1;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
         __block NSData *result = nil;
-        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
           completionHandler:^(SCShareableContent *content, NSError *error) {
             SCDisplay *target = nil;
             for (SCDisplay *s in content.displays) {
@@ -122,9 +122,7 @@ void sf_request_capture(void) {
     }
 }
 
-// System keyboard preferences include combinations that a global shortcut
-// registration alone may not reject. Check at bind time only.
-bool sf_reserved(const char *binding) {
+static CGKeyCode physicalKey(NSString *trigger) {
     static const UInt32 codes[] = {
         kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
         kVK_ANSI_G, kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L,
@@ -133,6 +131,17 @@ bool sf_reserved(const char *binding) {
         kVK_ANSI_Y, kVK_ANSI_Z, kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3,
         kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
     };
+    if ([trigger isEqual:@"Space"]) return kVK_Space;
+    if (!trigger.length) return UINT16_MAX;
+    unichar key = [trigger characterAtIndex:trigger.length - 1];
+    if (key >= 'A' && key <= 'Z') return codes[key - 'A'];
+    if (key >= '0' && key <= '9') return codes[key - '0' + 26];
+    return UINT16_MAX;
+}
+
+// System keyboard preferences include combinations that a global shortcut
+// registration alone may not reject. Check at bind time only.
+bool sf_reserved(const char *binding) {
     @autoreleasepool {
         NSArray<NSString *> *keys = [[NSString stringWithUTF8String:binding] componentsSeparatedByString:@"+"];
         UInt32 modifiers = 0;
@@ -140,15 +149,7 @@ bool sf_reserved(const char *binding) {
         if ([keys containsObject:@"Alt"]) modifiers |= optionKey;
         if ([keys containsObject:@"Shift"]) modifiers |= shiftKey;
         if ([keys containsObject:@"Super"]) modifiers |= cmdKey;
-        NSString *trigger = keys.lastObject;
-        UInt32 code = kVK_Space;
-        if (![trigger isEqual:@"Space"]) {
-            if (!trigger.length) return true;
-            unichar key = [trigger characterAtIndex:trigger.length - 1];
-            if (key >= 'A' && key <= 'Z') code = codes[key - 'A'];
-            else if (key >= '0' && key <= '9') code = codes[key - '0' + 26];
-            else return true;
-        }
+        UInt32 code = physicalKey(keys.lastObject);
         CFArrayRef raw = NULL;
         if (CopySymbolicHotKeys(&raw) != noErr) return false;
         NSArray *assigned = CFBridgingRelease(raw);
@@ -168,14 +169,16 @@ void sf_request_paste(void) {
 }
 
 int32_t sf_foreground(void) {
-    @autoreleasepool {
-        return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    }
+    __block int32_t pid = 0;
+    void (^query)(void) = ^{ pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; };
+    if (NSThread.isMainThread) query(); else dispatch_sync(dispatch_get_main_queue(), query);
+    return pid;
 }
 
 void sf_restore(int32_t pid) {
     if (pid <= 0 || pid == getpid() || sf_foreground() != getpid()) return;
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.terminated) return;
     [NSApp yieldActivationToApplication:app];
     [app activateWithOptions:0];
 }
@@ -209,8 +212,16 @@ static id attribute(id object, CFStringRef key) {
     return CFBridgingRelease(value);
 }
 
+static bool focusedProcess(pid_t pid) {
+    id system = CFBridgingRelease(AXUIElementCreateSystemWide());
+    id front = attribute(system, kAXFocusedApplicationAttribute);
+    if (!front || CFGetTypeID((__bridge CFTypeRef)front) != AXUIElementGetTypeID()) return false;
+    pid_t current = 0;
+    return AXUIElementGetPid((__bridge AXUIElementRef)front, &current) == kAXErrorSuccess && current == pid;
+}
+
 static SFDraft *focusedDraft(pid_t pid) {
-    if (pid <= 0 || pid == getpid() || sf_foreground() != pid || !AXIsProcessTrusted()) return nil;
+    if (pid <= 0 || pid == getpid() || !AXIsProcessTrusted() || !focusedProcess(pid)) return nil;
     NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
     if (!bundle.length) return nil;
     for (NSString *name in @[@"terminal", @"iterm", @"ghostty", @"wezterm", @"alacritty", @"kitty", @"warp-terminal"]) {
@@ -229,7 +240,7 @@ static SFDraft *focusedDraft(pid_t pid) {
         ![attribute(field, kAXWindowAttribute) isEqual:window]) return nil;
     Boolean writable = false;
     if (AXUIElementIsAttributeSettable(target, kAXValueAttribute, &writable) != kAXErrorSuccess ||
-        !writable || sf_foreground() != pid) return nil;
+        !writable || !focusedProcess(pid)) return nil;
     SFDraft *draft = [SFDraft new];
     draft.pid = pid;
     draft.window = window;
@@ -250,24 +261,69 @@ uint32_t sf_modifiers(void) {
            ((flags & kCGEventFlagMaskCommand) ? 8 : 0);
 }
 
-bool sf_paste(void *ptr, uint64_t sequence) {
+// Find the active layout's Command-V key, including layouts that use an
+// alternate map with Command held. An unknown mapping means copy only.
+static CGKeyCode pasteKey(void) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return UINT16_MAX;
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    CGKeyCode result = UINT16_MAX;
+    if (data) {
+        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+        for (CGKeyCode code = 0; code < 128; code++) {
+            UInt32 dead = 0;
+            UniCharCount length = 0;
+            UniChar chars[4];
+            OSStatus ok = UCKeyTranslate(layout, code, kUCKeyActionDown, cmdKey >> 8,
+                LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &length, chars);
+            if (ok == noErr && length == 1 && (chars[0] == 'v' || chars[0] == 'V')) {
+                result = code;
+                break;
+            }
+        }
+    }
+    CFRelease(source);
+    return result;
+}
+
+bool sf_released(const char *binding) {
+    @autoreleasepool {
+        NSString *key = [[NSString stringWithUTF8String:binding] componentsSeparatedByString:@"+"].lastObject;
+        CGEventSourceStateID session = kCGEventSourceStateCombinedSessionState;
+        CGKeyCode trigger = physicalKey(key);
+        return trigger != UINT16_MAX && sf_modifiers() == 0 &&
+            !CGEventSourceKeyState(session, trigger) &&
+            !CGEventSourceKeyState(session, kVK_Return) && !CGEventSourceKeyState(session, kVK_ANSI_KeypadEnter) &&
+            !CGEventSourceButtonState(session, kCGMouseButtonLeft) &&
+            !CGEventSourceButtonState(session, kCGMouseButtonCenter) &&
+            !CGEventSourceButtonState(session, kCGMouseButtonRight);
+    }
+}
+
+bool sf_paste(void *ptr, uint64_t sequence, const char *binding) {
     @autoreleasepool {
         SFDraft *original = (__bridge SFDraft *)ptr;
-        if (!original || !sequence || sf_modifiers() != 0 || NSEvent.pressedMouseButtons != 0) return false;
+        if (!original || !sequence || !sf_released(binding)) return false;
         SFDraft *now = focusedDraft(original.pid);
         if (!now || ![original.element isEqual:now.element] || ![original.window isEqual:now.window]) return false;
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
-        bool ok = down && up && sf_foreground() == original.pid && !sf_modifiers() &&
-            !NSEvent.pressedMouseButtons && NSPasteboard.generalPasteboard.changeCount == (NSInteger)sequence;
-        if (ok) {
-            CGEventSetFlags(down, kCGEventFlagMaskCommand);
-            CGEventSetFlags(up, kCGEventFlagMaskCommand);
-            CGEventPostToPid(original.pid, down);
-            CGEventPostToPid(original.pid, up);
-        }
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
-        return ok;
+        __block bool posted = false;
+        void (^deliver)(void) = ^{
+            CGKeyCode key = pasteKey();
+            if (key == UINT16_MAX || CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, key)) return;
+            CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
+            CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
+            if (down && up && sf_foreground() == original.pid && sf_released(binding) &&
+                NSPasteboard.generalPasteboard.changeCount == (NSInteger)sequence) {
+                CGEventSetFlags(down, kCGEventFlagMaskCommand);
+                CGEventSetFlags(up, kCGEventFlagMaskCommand);
+                CGEventPostToPid(original.pid, down);
+                CGEventPostToPid(original.pid, up);
+                posted = true;
+            }
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+        };
+        if (NSThread.isMainThread) deliver(); else dispatch_sync(dispatch_get_main_queue(), deliver);
+        return posted;
     }
 }

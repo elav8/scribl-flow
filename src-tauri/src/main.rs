@@ -94,6 +94,7 @@ fn main() {
             recording,
             hide_settings,
             overlay_ready,
+            present,
             snapshot,
             cancel_session,
             request_finish,

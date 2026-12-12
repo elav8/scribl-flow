@@ -25,7 +25,6 @@ export type Start = {
 }
 export type Gesture = Start
   | { action: 'draw' | 'finish' | 'cancel'; id: number }
-  | { action: 'objects'; id: number; bounds: Rect[] }
 
 export const element = <T extends HTMLElement>(selector: string, root: ParentNode = document) => {
   const result = root.querySelector<T>(selector)

@@ -1,6 +1,6 @@
 //! Explicit draft identities, never text. UI Automation reads run on workers.
 //! An unknown provider, incomplete identity or a lost foreground always means copy only.
-use super::windows::{foreground, modifiers, Origin};
+use super::windows::{foreground, released, Origin};
 use ::windows::{
     core::{IUnknown, Interface},
     Win32::{
@@ -237,26 +237,16 @@ pub fn current() -> Option<Draft> {
     }
 }
 
-fn ready(draft: &Draft, sequence: u32) -> bool {
+fn ready(draft: &Draft, sequence: u32, binding: &str) -> bool {
     sequence != 0
         && foreground() == draft.origin
         && focused_hwnd(draft.origin).is_some_and(|w| w.0 as isize == draft.focus)
         && unsafe { GetClipboardSequenceNumber() == sequence }
-        && modifiers() == 0
-        && ![
-            VK_LBUTTON,
-            VK_RBUTTON,
-            VK_MBUTTON,
-            VK_XBUTTON1,
-            VK_XBUTTON2,
-            VK_V,
-        ]
-        .iter()
-        .any(|key| unsafe { GetAsyncKeyState(key.0.into()) < 0 })
+        && released(binding)
 }
 
-pub fn paste_if_unchanged(draft: &Draft, sequence: u32) -> bool {
-    if !ready(draft, sequence) || current().as_ref() != Some(draft) {
+pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str) -> bool {
+    if !ready(draft, sequence, binding) || current().as_ref() != Some(draft) {
         return false;
     }
     let key = |w_vk, flags| INPUT {
@@ -275,7 +265,7 @@ pub fn paste_if_unchanged(draft: &Draft, sequence: u32) -> bool {
         key(VK_V, KEYEVENTF_KEYUP),
         key(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
-    ready(draft, sequence) && unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == 4 }
+    ready(draft, sequence, binding) && unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == 4 }
 }
 
 #[cfg(test)]

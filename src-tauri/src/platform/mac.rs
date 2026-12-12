@@ -17,7 +17,8 @@ unsafe extern "C" {
     fn sf_draft(pid: i32) -> *mut c_void;
     fn sf_release_draft(ptr: *mut c_void);
     fn sf_modifiers() -> u32;
-    fn sf_paste(ptr: *mut c_void, sequence: u64) -> bool;
+    fn sf_released(binding: *const std::ffi::c_char) -> bool;
+    fn sf_paste(ptr: *mut c_void, sequence: u64, binding: *const std::ffi::c_char) -> bool;
 }
 
 pub fn display() -> Result<Display, &'static str> {
@@ -93,8 +94,15 @@ impl Drop for Draft {
 pub fn draft(origin: Origin) -> Option<Draft> {
     NonNull::new(unsafe { sf_draft(origin) }).map(Draft)
 }
-pub fn paste(draft: &Draft, sequence: u64) -> bool {
-    unsafe { sf_paste(draft.0.as_ptr(), sequence) }
+pub fn released(binding: &str) -> bool {
+    std::ffi::CString::new(binding).is_ok_and(|s| unsafe { sf_released(s.as_ptr()) })
+}
+pub fn app_or_unfocused(origin: Origin) -> bool {
+    origin == 0 || origin as u32 == std::process::id()
+}
+pub fn paste(draft: &Draft, sequence: u64, binding: &str) -> bool {
+    std::ffi::CString::new(binding)
+        .is_ok_and(|s| unsafe { sf_paste(draft.0.as_ptr(), sequence, s.as_ptr()) })
 }
 pub fn copy_png(bytes: &[u8], _window: &WebviewWindow) -> Result<u64, &'static str> {
     // NSData takes an owned copy. The return value is the pasteboard's change count.
