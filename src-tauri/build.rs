@@ -11,6 +11,7 @@ fn main() {
         for framework in [
             "AppKit",
             "ApplicationServices",
+            "Carbon",
             "ScreenCaptureKit",
             "CoreGraphics",
         ] {

@@ -27,7 +27,9 @@ static uint32_t screenID(NSScreen *screen) {
 
 static NSScreen *screenAt(NSPoint cursor) {
     for (NSScreen *s in NSScreen.screens) {
-        if (NSPointInRect(cursor, s.frame)) return s;
+        // AppKit mouse locations include the top edge and exclude the bottom.
+        // On stacked displays this also disambiguates the shared boundary.
+        if (NSMouseInRect(cursor, s.frame, NO)) return s;
     }
     return NSScreen.mainScreen;
 }

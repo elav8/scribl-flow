@@ -306,8 +306,14 @@ fn begin(app: &AppHandle, id: Id) -> Cmd {
             let _ = sender.send(platform::draft(origin));
         });
     }
+    #[cfg(windows)]
+    let settings_visible = window(app, "settings").is_visible().unwrap_or(true);
     close_settings(app);
     platform::position(&overlay, screen)?;
+    #[cfg(windows)]
+    if settings_visible {
+        platform::flush_settings();
+    }
     // Overlap capture with the accessibility check.
     let pixels = frame(screen);
     let draft = if inspect {
@@ -610,6 +616,14 @@ pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
             api.prevent_close();
             close_settings(app);
         }
+        ("overlay", WindowEvent::CloseRequested { api, .. }) => {
+            // This webview is reused. A close can arrive after hiding it or
+            // while the clipboard writer owns the sheet.
+            api.prevent_close();
+            if let Some(id) = lock_current(app) {
+                cancel(app, id, false);
+            }
+        }
         ("overlay", _) => {
             let id = {
                 let mut state = lock(app);
@@ -625,10 +639,6 @@ pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
                         return;
                     }
                     WindowEvent::Focused(false) if sheet.focused => sheet.id,
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        sheet.id
-                    }
                     WindowEvent::ScaleFactorChanged { scale_factor, .. }
                         if sheet.focused && (scale_factor - sheet.screen.scale).abs() > 0.01 =>
                     {

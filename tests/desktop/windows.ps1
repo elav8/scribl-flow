@@ -193,6 +193,50 @@ function Test-StartupSwitch([bool]$enabled) {
   }
 }
 
+function Find-DrawButton {
+  if ((Get-ActiveProcess) -ne $app.Id) { return }
+  $root = [Windows.Automation.AutomationElement]::FromHandle([DesktopCheck]::GetForegroundWindow())
+  $named = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::NameProperty, 'Draw Mode')
+  foreach ($entry in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $named)) {
+    $box = $entry.Current.BoundingRectangle
+    if ($entry.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+        $box.Width -gt 0 -and $box.Height -gt 0) {
+      return @{X = [int]($box.X + $box.Width/2); Y = [int]($box.Y + $box.Height/2)}
+    }
+  }
+}
+
+function Test-SettingsCapture([IntPtr]$overlay) {
+  # An OS close arriving just after a hide must not destroy the reusable window.
+  [uint32]$owner = 0
+  [void][DesktopCheck]::GetWindowThreadProcessId($overlay, [ref]$owner)
+  if ($owner -ne $app.Id -or [DesktopCheck]::IsWindowVisible($overlay) -or
+      -not [DesktopCheck]::PostMessage($overlay, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+    throw 'Expected the installed app to own a hidden overlay'
+  }
+  [Windows.Forms.Clipboard]::SetText('open from settings')
+  Move-Pointer $cx ($cy + 60)
+  # A second instance routes to the menu bar/tray settings window.
+  $settings = Start-Process -FilePath $exe -PassThru
+  Wait-Desktop 'settings Draw Mode button' { $null -ne (Find-DrawButton) } 15000
+  $button = Find-DrawButton
+  Move-Pointer $button.X $button.Y
+  Pump-Desktop 120
+  Set-Button $true
+  Pump-Desktop 45
+  Set-Button $false
+  Wait-Desktop 'same overlay after delayed close' { [DesktopCheck]::GetForegroundWindow() -eq $overlay }
+  # This crop crosses the exact row that was just covered by settings. Check
+  # the underlying blue card, not the white popover, at its top-left corner.
+  Draw-Line $button.Y $true
+  Send-ChordTap
+  Test-Crop $false $false
+  Wait-Desktop 'popover sketch finished' { -not [DesktopCheck]::IsWindowVisible($overlay) }
+  if (-not $settings.WaitForExit(3000)) { throw 'Settings invocation did not exit' }
+  Write-Host 'The overlay survived WM_CLOSE and the settings panel stayed out of the crop.'
+}
+
 function Test-Interruption([string]$name, [uint32]$message, [int]$reason) {
   [Windows.Forms.Clipboard]::SetText($name)
   Send-ChordTap
@@ -441,6 +485,7 @@ try {
   # Deliver only to our own window. Neither test changes the actual display or power state.
   Test-Interruption 'suspend' 0x0218 4
   Test-Interruption 'display change' 0x007e 32
+  Test-SettingsCapture $overlay
   Write-Host 'Native Windows drawing tests passed.'
 
   $chrome = node -p "require('@playwright/test').chromium.executablePath()"

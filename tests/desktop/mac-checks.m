@@ -18,6 +18,12 @@ static void displays(void) {
             NSMakePoint(NSMinX(f) + 0.5, NSMaxY(f) - 0.5),
             NSMakePoint(NSMaxX(f) - 0.5, NSMaxY(f) - 0.5),
         };
+        // A mouse position at the menu bar is exactly maxY in AppKit.
+        NSPoint top = NSMakePoint(NSMidX(f), NSMaxY(f));
+        if (screenAt(top) != screen) {
+            fputs("Menu-bar edge mapped to another display\n", stderr);
+            exit(1);
+        }
         SFDisplay display;
         for (size_t i = 0; i < sizeof(samples) / sizeof(*samples); i++) {
             assert(displayAt(samples[i], &display));

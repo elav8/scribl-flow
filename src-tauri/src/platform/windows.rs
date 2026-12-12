@@ -2,15 +2,15 @@ use super::{windows_focus, Display, Frame};
 use ::windows::{
     core::w,
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::*,
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::{Dwm::DwmFlush, Gdi::*},
         System::{
             DataExchange::*,
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
             Ole::CF_DIB,
         },
         UI::{
-            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -18,7 +18,7 @@ use ::windows::{
     },
 };
 use std::{ffi::c_void, io::Cursor, mem::size_of, ptr, thread, time::Duration};
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 pub use windows_focus::Draft;
 
@@ -56,7 +56,7 @@ pub fn listen_for_changes(window: &WebviewWindow) {
     }
 }
 
-pub fn display() -> Result<Display, &'static str> {
+fn cursor_monitor() -> Result<(POINT, RECT, Display), &'static str> {
     // Tauri's Windows manifest opts into per-monitor DPI awareness.
     unsafe {
         let mut cursor = POINT::default();
@@ -81,8 +81,12 @@ pub fn display() -> Result<Display, &'static str> {
             scale: dx as f64 / 96.0,
         };
         display.len()?;
-        Ok(display)
+        Ok((cursor, info.rcWork, display))
     }
+}
+
+pub fn display() -> Result<Display, &'static str> {
+    cursor_monitor().map(|(_, _, display)| display)
 }
 
 pub fn position(window: &WebviewWindow, display: Display) -> Result<(), &'static str> {
@@ -113,43 +117,61 @@ pub fn position(window: &WebviewWindow, display: Display) -> Result<(), &'static
     }
 }
 
+fn popover_bounds(
+    cursor: POINT,
+    area: RECT,
+    logical: (f64, f64),
+    scale: f64,
+) -> (i32, i32, i32, i32) {
+    let w = (logical.0 * scale).round() as i32;
+    let h = (logical.1 * scale).round() as i32;
+    let x = (cursor.x - w / 2).min(area.right - w).max(area.left);
+    let y = if cursor.y < area.top + (area.bottom - area.top) / 2 {
+        area.top
+    } else {
+        (area.bottom - h).max(area.top)
+    };
+    (x, y, w, h)
+}
+
 pub fn preferences(window: &WebviewWindow) {
-    let Ok(display) = display() else { return };
-    let Ok(hwnd) = window.hwnd() else { return };
-    let Ok(size) = window.outer_size() else {
+    let Ok((cursor, area, display)) = cursor_monitor() else {
         return;
     };
-    let (w, h) = (size.width as i32, size.height as i32);
+    let Ok(hwnd) = window.hwnd() else { return };
+    // The previous window size is in pixels of its old monitor. Use the
+    // configured logical size on the destination, including its work area.
+    let Some(spec) = window
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|s| s.label == window.label())
+    else {
+        return;
+    };
+    let (x, y, w, h) = popover_bounds(cursor, area, (spec.width, spec.height), display.scale);
     unsafe {
-        let mut pos = POINT::default();
-        if GetCursorPos(&mut pos).is_err() {
-            return;
+        if GetDpiForWindow(hwnd) as f64 != display.scale * 96.0 {
+            // Let Windows dispatch WM_DPICHANGED before setting final bounds.
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                area.left,
+                area.top,
+                w,
+                h,
+                SWP_NOACTIVATE,
+            );
         }
-        let monitor = MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let area = info.rcWork;
-        let x = (pos.x - w / 2).min(area.right - w).max(area.left);
-        let y = if pos.y < display.y + display.height as i32 / 2 {
-            area.top
-        } else {
-            (area.bottom - h).max(area.top)
-        };
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
     }
+}
+
+pub fn flush_settings() {
+    // Allow the compositor to draw the just-hidden settings panel's
+    // replacement before BitBlt. The normal hotkey path never waits here.
+    let _ = unsafe { DwmFlush() };
 }
 
 fn header(w: u32, h: u32) -> BITMAPINFOHEADER {
@@ -404,6 +426,35 @@ pub fn copy_png(bytes: &[u8], window: &WebviewWindow) -> Result<u64, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn popover_uses_target_scale_and_stays_above_the_taskbar() {
+        let size = (360.0, 418.0);
+        let left = RECT {
+            left: -1920,
+            top: -160,
+            right: 0,
+            bottom: 860,
+        };
+        assert_eq!(
+            popover_bounds(POINT { x: -10, y: 880 }, left, size, 1.5),
+            (-540, 233, 540, 627)
+        );
+        let main = RECT {
+            left: 0,
+            top: 32,
+            right: 1440,
+            bottom: 900,
+        };
+        assert_eq!(
+            popover_bounds(POINT { x: 3, y: 15 }, main, size, 1.0),
+            (0, 32, 360, 418)
+        );
+        assert_eq!(
+            popover_bounds(POINT { x: 720, y: 890 }, main, size, 1.25),
+            (495, 377, 450, 523)
+        );
+    }
+
     #[test]
     fn png_to_dib_preserves_color_and_row_order() {
         let mut bytes = Vec::new();
