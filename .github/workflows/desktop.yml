@@ -22,9 +22,12 @@ jobs:
           - os: macos-latest
             target: universal-apple-darwin
             package: dmg
+            flags: ''
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             package: nsis
+            # Keep the installed executable byte-identical to the Cargo artifact.
+            flags: '--no-binary-patching'
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.target }}
     timeout-minutes: 45
@@ -51,15 +54,16 @@ jobs:
           fi
           rustc -Vv
           echo "RUST_ID=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &rust-paths |
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-${{ hashFiles('src-tauri/Cargo.lock') }}-
+            !src-tauri/target/**/bundle
+            !src-tauri/target/**/incremental
+          key: desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-${{ hashFiles('src-tauri/Cargo.lock') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm exec playwright install chromium
@@ -72,15 +76,12 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: Package the desktop application
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.package }} --ci -- --locked
-      - name: Check universal Mac bundle
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/scribl-flow.app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/scribl-flow"
-          codesign --verify --strict --deep "$app"
-          hdiutil verify src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.package }} ${{ matrix.flags }} --ci -- --locked
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.rust-cache.outputs.cache-hit != 'true' && github.event_name == 'push'
+        with:
+          path: *rust-paths
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Install and exercise Windows desktop
         if: runner.os == 'Windows'
         shell: powershell

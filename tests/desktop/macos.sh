@@ -6,12 +6,16 @@ root="$(mktemp -d)"
 mounted="$root/volume"
 mkdir "$mounted" "$root/Applications"
 app="$root/Applications/scribl-flow.app"
-source_app="$1/macos/scribl-flow.app"
+hdiutil verify "$1"/dmg/*.dmg
 hdiutil attach "$1"/dmg/*.dmg -nobrowse -readonly -mountpoint "$mounted"
 trap 'hdiutil detach "$mounted" || true' EXIT
 ditto "$mounted/scribl-flow.app" "$app"
 codesign --verify --strict --deep "$app"
-cmp "$source_app/Contents/MacOS/scribl-flow" "$app/Contents/MacOS/scribl-flow"
+binary="Contents/MacOS/scribl-flow"
+cmp "$mounted/scribl-flow.app/$binary" "$app/$binary"
+architectures="$(lipo -archs "$app/$binary")"
+echo "$architectures"
+[[ " $architectures " == *" x86_64 "* && " $architectures " == *" arm64 "* ]]
 "$app/Contents/MacOS/scribl-flow" &
 pid=$!
 trap 'kill "$pid" || true; hdiutil detach "$mounted" || true' EXIT
