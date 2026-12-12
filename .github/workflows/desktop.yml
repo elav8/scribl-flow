@@ -70,6 +70,11 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install chromium
       - run: pnpm test
+      - name: Exercise the Mac renderer in WebKit
+        if: runner.os == 'macOS'
+        run: |
+          pnpm exec playwright install webkit
+          pnpm exec playwright test --browser webkit
       - name: Measure local crops and rendering
         timeout-minutes: 5
         run: pnpm bench

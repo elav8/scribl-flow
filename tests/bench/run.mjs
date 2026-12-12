@@ -1,3 +1,4 @@
+import { webkit } from '@playwright/test'
 import { render } from './scene.mjs'
 import { sampleInk } from './ink.mjs'
 
@@ -48,4 +49,13 @@ await render(async ({ browser, url, scene }) => {
   console.log('Full mark and no neighboring mark', passed+'/'+total, 'median detector ms', median)
   if (passed !== total) throw Error('Reproduce and inspect the affected crop before shipping.')
   await sampleInk(browser, url)
+  if (process.platform === 'darwin') {
+    const mac = await webkit.launch()
+    try {
+      console.log('WebKit', mac.version(), process.platform, process.arch)
+      await sampleInk(mac, url)
+    } finally {
+      await mac.close()
+    }
+  }
 })
