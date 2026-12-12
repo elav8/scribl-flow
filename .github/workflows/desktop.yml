@@ -81,6 +81,13 @@ jobs:
           lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/scribl-flow"
           codesign --verify --strict --deep "$app"
           hdiutil verify src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+      - name: Install and exercise Windows desktop
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/desktop/windows.ps1 -Bundle 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+      - name: Install and launch on macOS
+        if: runner.os == 'macOS'
+        run: bash tests/desktop/macos.sh src-tauri/target/universal-apple-darwin/release/bundle
       - name: Collect package and digest
         shell: bash
         run: |
