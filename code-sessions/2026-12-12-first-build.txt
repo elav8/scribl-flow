@@ -1,12 +1,13 @@
 scribl-flow  /  From a sketch to a desktop app
 12 December 2026
 
-This is the development conversation from the first prompt through the request
-for a final code review. It includes 174 visible messages in order, including
-progress updates, the choices offered and the answers. Square brackets mark
-privacy edits and omitted media. The transcript excludes command output and
-machine metadata. Original wording and typos are preserved outside redactions.
-Line wrapping and speaker labels are for readability.
+These 193 messages follow the first sketch through implementation, review and
+the request to secure the public repository. They include progress updates,
+the choices offered and the answers, in order. Square brackets mark privacy
+edits and omitted media. The transcript excludes command output, machine
+metadata and the private discussion of account access. Original wording and
+typos are preserved outside redactions. Line wrapping and speaker labels are
+for readability.
 
 Early ideas changed during testing. The final choice was one shortcut. Press
 once to draw and again to copy. See README.md for current controls and
@@ -1437,3 +1438,110 @@ native checks. I’ll wait for the installer tests before starting the final sec
 
 174  User
 also have [reviewer] do a code review as well
+
+Code review and fixes
+=====================
+
+175  Assistant
+I’ll have [reviewer] do a separate code review of the full pull request now. I’ll keep that
+distinct from the transcript privacy check and the post-CI security review.
+
+176  Assistant
+[reviewer] is reviewing the native app and the drawing and crop code separately. Both CI
+jobs have moved on to packaging. I’ve also extended the transcript through your latest
+message and sent the updated text for another privacy check.
+
+177  Assistant
+The expanded transcript passed [reviewer]’s privacy review. It now covers 174 messages
+through your code-review request. I’ve kept the new text local for the moment so the current
+installer tests can finish without being canceled by another push.
+
+178  Assistant
+[Both installer jobs passed, link omitted]. Windows verified that uninstall removes the
+startup entry, and the installed app copied both strokes when the second press came
+mid-drag. I’ll start the release privacy checks now and verify the final revision again if
+the code review leads to changes.
+
+179  Assistant
+The privacy scan covered 217 file versions in Git history. Both email-shaped matches were
+references to the Retina icon file [filename omitted]. I found no personal contact details,
+local paths or credential-shaped strings. All six GitHub Actions references were pinned to
+full commits.
+
+180  Assistant
+[reviewer] recommended holding the merge. Two findings could affect what you copy or keep. A
+failed screen capture could export on white before you see the warning, and a redo shortcut
+could erase another stroke. I’ll reproduce those first, then check the window and display
+findings against the native code.
+
+181  Assistant
+I reproduced the late-capture bug and a separate crop issue. In the failing tests, a denied
+capture copied an image anyway, and an invalid object boundary expanded a small mark to the
+full screen. I’ll keep the sketch editable after a late failure and ignore invalid
+boundaries.
+
+182  Assistant
+The failing tests now pass. Redo left both strokes intact, and a late denial kept the sketch
+open without changing the clipboard. I also reproduced the Mac display issue on the exact
+top edge of a monitor. The corrected hit test passed on [the test displays].
+
+183  Assistant
+The native fixes compile for both platforms, and all 27 local Rust tests passed. Windows now
+uses the destination monitor’s scale for Settings, and closing the overlay can’t destroy the
+window the next sketch needs. I’ll exercise both the close-and-reopen path and drawing from
+Settings in the installed Windows app.
+
+184  Assistant
+All 25 tests passed in both Chromium and WebKit, including the new checks for capture
+failure, keyboard layouts and queued settings changes. I also moved a layout calculation out
+of the per-point drawing loop. I’ll check the drawing benchmark before accepting that
+change.
+
+185  Assistant
+The local benchmark held 60 FPS at 1080p and 4K in both engines. All 432 logo crops kept the
+intended mark and excluded its neighbors. I also added a light- and dark-background text
+test to protect the tight crop you liked, using synthetic text so your screenshot stays
+private.
+
+186  Assistant
+[reviewer]’s code review caught a few real issues. I reproduced a delayed screen capture
+copying ink onto white, an undo shortcut deleting another stroke, and a Mac display-edge
+error. I fixed those and added regression tests. [reviewer] is checking the fixes now, and
+I’ll run the separate security review after CI settles.
+
+187  Assistant
+The corrected Mac installer built locally and passed the disk-image and signature checks. It
+contains both Apple silicon and Intel versions. I’ll verify the separate GitHub Actions
+download before installing it here.
+
+188  Assistant
+[reviewer] approved the corrected code. The new Windows CI test will open Draw Mode from
+Settings and check the copied pixels for any trace of that panel. [reviewer] also flagged a
+keyboard-layout edge case, which I’m checking separately.
+
+189  Assistant
+I reproduced the keyboard issue with a simulated Cyrillic layout. Ctrl+Z left the stroke in
+place. The fix uses the physical shortcut for non-Latin letters and keeps remapped Latin
+keys working. I’m testing both paths in Chromium and WebKit.
+
+190  Assistant
+All 27 renderer tests passed in each browser engine, including the new keyboard case. The
+174-message transcript also passed [reviewer]’s privacy check. I’ll compare the copy served
+by GitHub with the exact text [reviewer] reviewed once the changes land.
+
+191  Assistant
+The keyboard tests now cover combining marks and input methods that build a character over
+several keystrokes. Both engines passed. The Mac and Windows runners have also passed their
+native checks and are building the installers.
+
+192  Assistant
+The installed Windows app passed the new check. It reopened after a close event, and the
+crop contained the blue test card underneath Settings. Rich Edit, Chromium and Electron each
+received one image in the intended draft and no Enter key. [reviewer] also approved the
+keyboard changes, which are now in the last CI run before the security review.
+
+193  User
+lastly,  once you approve everything please ensure the github is secure for open sourcing.
+[Access details omitted.]
+
+[Private account administration and access decisions omitted.]
