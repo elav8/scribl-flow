@@ -57,11 +57,16 @@ export class Paper {
     const start = (e: PointerEvent) => {
       e.preventDefault()
       this.begin?.()
-      canvas.setPointerCapture(e.pointerId)
+      try { canvas.setPointerCapture(e.pointerId) }
+      catch {
+        // An already-held pointer may not belong to this webview. In that
+        // case the first button-up or canvas exit seals the visible portion.
+      }
       const pen = this.pen()
       const path = { color: pen.color, size: pen.size, points: [] }
       this.strokes.push(path)
       this.active = { pointer: e.pointerId, path, rendered: 0 }
+      for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
       this.flush(false)
     }
@@ -78,12 +83,19 @@ export class Paper {
       // Recover at the first observed point. Never invent a connecting line.
       if (this.recoverDrag && this.enabled && e.isPrimary) {
         this.recoverDrag = false
-        if (!this.active && (e.buttons === 1 || (this.mac && e.ctrlKey && e.buttons === 2))) start(e)
+        if (!this.active && (e.buttons === 1 || (this.mac && e.ctrlKey && e.buttons === 2))) {
+          start(e)
+          return
+        }
       }
       if (this.active?.pointer !== e.pointerId) return
+      if (e.buttons === 0) { this.seal(); return }
       for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
       if (!this.frame) this.frame = requestAnimationFrame(() => this.flush(false))
+    })
+    canvas.addEventListener('pointerleave', e => {
+      if (this.active?.pointer === e.pointerId && !canvas.hasPointerCapture(e.pointerId)) this.seal()
     })
     canvas.addEventListener('pointerup', e => {
       if (this.active?.pointer !== e.pointerId) return

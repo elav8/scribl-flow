@@ -403,9 +403,13 @@ fn group_fragments(grid: &WorkGrid, mut comps: Vec<Candidate>) -> Vec<Candidate>
         };
         let (s, l) = (small.rect, large.rect);
         let centered = (s.x0 + s.x1).abs_diff(l.x0 + l.x1) <= l.w() / 5;
-        if s.h() * 3 <= l.h()
+        // Resampling can split a stack of curved strokes into two or three
+        // separate pieces, or make the lower one a pixel wider than the top.
+        let stacked_curves =
+            s.w() >= 3 * s.h() && l.w() >= 3 * l.h() && large.fg_pixels * 100 < l.area() * 80;
+        if (s.h() * 2 <= l.h() || stacked_curves)
             && s.w() * 2 >= l.w()
-            && s.w() <= l.w()
+            && s.w() * 10 <= l.w() * 11
             && centered
             && gap_y(s, l) <= (s.h() / 4).clamp(2, max_v_limit)
             && small.fg_pixels * 100 < s.area() * 80

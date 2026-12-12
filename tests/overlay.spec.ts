@@ -124,6 +124,24 @@ test('a drag that began just before activation draws from the first observed poi
   expect((await inspect(page)).w).toBe(212)
 })
 
+test('failed pointer capture seals a recovered stroke on button up without a stray tail', async ({ page }) => {
+  await setup(page, { draw: false })
+  await page.locator('#ink').evaluate(canvas => {
+    const move = (x: number, down: boolean) => canvas.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 871, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: 170, buttons: down ? 1 : 0,
+    }))
+    move(120, true)
+    move(162, true)
+    move(520, false)
+    move(590, false)
+  })
+  await page.mouse.click(240, 170)
+  await finish(page)
+  const {w,h,counts} = await inspect(page)
+  expect([w,h]).toEqual([172,52])
+  expect(counts.red).toBeGreaterThan(150)
+})
+
 test('release before the screen arrives still uses the same contextual frame', async ({ page }) => {
   await setup(page, { draw: false, delay: 350, objects: [[90,120,280,300]] })
   await page.mouse.click(170, 221)

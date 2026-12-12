@@ -5,10 +5,13 @@ await render(async ({ browser, url, scene }) => {
   console.log('Chromium', browser.version(), process.platform, process.arch)
   let passed = 0, total = 0
   const samples = []
-  for (const scale of [1, 1.25, 2]) {
-    const p = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: scale })
+  // Include both tight dividers in a narrow window and a small panel on a wide desktop.
+  const cases = [[1280,800,1],[1280,800,1.25],[1280,800,2],[960,640,1],
+                 [1060,680,1],[1366,768,1],[1440,900,2],[1920,1080,1.25],[3440,1440,1]]
+  for (const [w,h,scale] of cases) {
+    const p = await browser.newPage({ viewport: { width:w, height:h }, deviceScaleFactor: scale })
     for (const theme of ['light', 'plain', 'dark']) {
-      for (const gridOnly of [false, true]) {
+      for (const gridOnly of w === 1280 ? [false,true] : [false]) {
         const { us, width, height, marks, objects } = await scene(p, theme, gridOnly)
         samples.push(us)
         await p.goto(url + '/tests/harness.html?overlay')
@@ -40,7 +43,9 @@ await render(async ({ browser, url, scene }) => {
     await p.close()
   }
   samples.sort((a, b) => a - b)
-  console.log('Full mark and no neighboring mark', passed+'/'+total, 'median detector ms', (samples[8]+samples[9])/2000)
+  const mid = samples.length / 2
+  const median = (samples[Math.ceil(mid)-1] + samples[Math.floor(mid)]) / 2000
+  console.log('Full mark and no neighboring mark', passed+'/'+total, 'median detector ms', median)
   if (passed !== total) throw Error('Reproduce and inspect the affected crop before shipping.')
   await sampleInk(browser, url)
 })

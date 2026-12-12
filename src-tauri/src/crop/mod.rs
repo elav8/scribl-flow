@@ -5,6 +5,7 @@ use background::{detect_linear_bg, estimate_bg, median_of_slice};
 mod components;
 use components::{overlap_len, segment_region};
 mod gutters;
+mod panels;
 use gutters::split_by_gutters;
 mod bounds;
 use bounds::{filter_and_validate_candidates, full_res_limits, refine_boxes_full_res, work_limits};
@@ -172,6 +173,7 @@ pub fn detect(width: u32, height: u32, rgba: &[u8]) -> Vec<[u32; 4]> {
         return Vec::new();
     }
 
+    let filtered = panels::separate(&grid, filtered, &mut scratch);
     let mut full_boxes: Vec<[u32; 4]> = filtered
         .into_iter()
         .map(|c| {

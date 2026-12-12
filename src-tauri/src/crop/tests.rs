@@ -582,3 +582,42 @@ fn six_logo_board_ignores_adjacent_drafts() {
         }
     }
 }
+
+#[test]
+fn an_arrow_at_a_compact_logo_does_not_select_the_entire_row() {
+    let image = rendered_board(include_bytes!("../../../tests/fixtures/compact.png"));
+    let boxes = detect(image.w, image.h, &image.rgba);
+    let touched: Vec<_> = boxes
+        .iter()
+        .filter(|&&[l, t, r, b]| l <= 410 && r >= 410 && t <= 224 && b >= 224)
+        .collect();
+    assert_eq!(touched.len(), 1, "{boxes:?}");
+    let [l, t, r, b] = *touched[0];
+    assert!(l <= 297 && r >= 448 && t <= 210 && b >= 308, "{boxes:?}");
+    assert!(l >= 245 && r < 500 && b < 385, "{boxes:?}");
+}
+
+#[test]
+fn a_regular_board_can_be_a_small_part_of_a_large_desktop() {
+    let image = rendered_board(include_bytes!("../../../tests/fixtures/compact.png"));
+    let mut desktop = Canvas::new(3440, 1440, [241, 240, 233]);
+    let (x, y) = (1233, 342);
+    let stride = 4 * image.w as usize;
+    for (i, row) in image.rgba.chunks_exact(stride).enumerate() {
+        let start = 4 * (x + (y + i) * desktop.w as usize);
+        desktop.rgba[start..start + stride].copy_from_slice(row);
+    }
+    let boxes = detect(desktop.w, desktop.h, &desktop.rgba);
+    for row in [261, 481] {
+        for col in [154, 375, 591] {
+            let (cx, cy) = (x as u32 + col, y as u32 + row);
+            let matched: Vec<_> = boxes
+                .iter()
+                .filter(|&&[l, t, r, b]| l <= cx && r >= cx && t <= cy && b >= cy)
+                .collect();
+            assert_eq!(matched.len(), 1, "{boxes:?}");
+            let [l, t, r, b] = *matched[0];
+            assert!(r - l < 255 && b - t < 250, "{boxes:?}");
+        }
+    }
+}
