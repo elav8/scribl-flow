@@ -311,6 +311,8 @@ for (const mac of [true, false]) {
         {key:'z', code:'KeyZ', altKey:true, ...mod},
         {key:'y', code:'KeyZ', ...mod},
         {key:'w', code:'KeyZ', ...mod},
+        {key:';', code:'KeyZ', ...mod},
+        {key:'ä', code:'KeyZ', ...mod},
         {key:'x', code:'KeyB'},
       ]) document.dispatchEvent(new KeyboardEvent('keydown', event))
     }, mac)
@@ -324,6 +326,31 @@ for (const mac of [true, false]) {
     expect(counts.red).toBeGreaterThan(1)
   })
 }
+
+test('a Cyrillic keyboard can undo and switch paper outside composition', async ({ page }) => {
+  await setup(page, {mac: false})
+  await page.mouse.click(150, 200)
+  const guide = page.locator('#guide')
+  await expect(guide).toBeVisible()
+  await page.evaluate(() => {
+    for (const event of [
+      {key: 'я', code: 'KeyZ', ctrlKey: true, isComposing: true},
+      {key: 'я', code: 'KeyZ', ctrlKey: true, shiftKey: true},
+      {key: 'и', code: 'KeyB', isComposing: true},
+    ]) document.dispatchEvent(new KeyboardEvent('keydown', event))
+  })
+  await expect(guide).toBeVisible()
+  await expect(page.locator('#use-screen')).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown',
+    {key: 'я', code: 'KeyZ', ctrlKey: true})))
+  await expect(guide).toBeHidden()
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown',
+    {key: 'и', code: 'KeyB'})))
+  await expect(page.locator('#use-blank')).toHaveAttribute('aria-pressed', 'true')
+  await page.mouse.click(330, 145)
+  await finish(page)
+  expect((await inspect(page)).counts.screen).toBe(0)
+})
 
 test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {
   await setup(page, { delay: 300 })

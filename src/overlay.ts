@@ -283,9 +283,11 @@ export async function overlay(root: HTMLElement) {
     if (!sheet || e.repeat) return
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return }
     if (sheet.done || e.isComposing) return
-    // Respect the active layout. Some webviews omit the scan code, others
-    // supply a control character while the shortcut modifiers are held.
-    const code = e.key.length === 1 && e.key.charCodeAt(0) >= 32 ? 'Key' + e.key.toUpperCase() : e.code
+    // Prefer the typed character on Latin layouts, including remapped keys.
+    // Non-Latin letters and control characters use the physical shortcut.
+    const printable = e.key.length === 1 && e.key.charCodeAt(0) >= 32
+    const nonLatin = /^\p{Letter}$/u.test(e.key) && !/\p{Script=Latin}/u.test(e.key)
+    const code = printable && !nonLatin ? 'Key' + e.key.toUpperCase() : e.code
     if (code === 'KeyB' && !e.altKey && !e.metaKey) {
       e.preventDefault()
       choose(!sheet.blank)
