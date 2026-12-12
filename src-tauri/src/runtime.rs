@@ -5,7 +5,10 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    sync::{mpsc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Mutex, MutexGuard, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -29,6 +32,7 @@ fn timing(label: &str, start: Instant) {
 
 struct Sheet {
     id: Id,
+    desktop: u64,
     started: Instant,
     finishing: Option<Instant>,
     origin: Origin,
@@ -75,7 +79,33 @@ fn emit(app: &AppHandle, id: Id, action: &str) {
     let _ = app.emit_to("overlay", "gesture", json!({ "id":id, "action":action }));
 }
 
+// Screen coordinates and delayed paste requests are valid for one desktop
+// configuration only. Discard them on sleep, user switch or display changes.
+static DESKTOP: AtomicU64 = AtomicU64::new(0);
+static HOST: OnceLock<AppHandle> = OnceLock::new();
+
+pub extern "C" fn interrupted() {
+    DESKTOP.fetch_add(1, Ordering::SeqCst);
+    if let Some(app) = HOST.get() {
+        // Never lock the runtime or manipulate windows inside a native callback.
+        tauri::async_runtime::spawn(async move {
+            main_thread(app, |app| {
+                let stale = lock(app)
+                    .sheet
+                    .as_ref()
+                    .filter(|s| s.desktop != DESKTOP.load(Ordering::SeqCst))
+                    .map(|s| s.id);
+                if let Some(id) = stale {
+                    cancel(app, id, false);
+                }
+            });
+        });
+    }
+}
+
 pub fn initialize(app: &AppHandle) {
+    let _ = HOST.set(app.clone());
+    platform::listen_for_changes(&window(app, "overlay"));
     let config = Config::load(app);
     let unbound = config.bound.is_none();
     lock(app).config = config;
@@ -238,6 +268,7 @@ fn frame(screen: Display) -> mpsc::Receiver<Frame> {
 
 fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     let started = Instant::now();
+    let desktop = DESKTOP.load(Ordering::SeqCst);
     let screen = platform::display()?;
     let origin = platform::foreground();
     let prefs = lock(app).config.prefs.clone();
@@ -273,8 +304,12 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
         );
     }
     // The view can request this frame only once.
+    if desktop != DESKTOP.load(Ordering::SeqCst) {
+        return Err("display changed");
+    }
     lock(app).sheet = Some(Sheet {
         id,
+        desktop,
         started,
         finishing: None,
         origin,
@@ -522,7 +557,7 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
         let sheet = state
             .sheet
             .as_ref()
-            .filter(|s| s.id == id)
+            .filter(|s| s.id == id && s.desktop == DESKTOP.load(Ordering::SeqCst))
             .ok_or("stale drawing")?;
         if !image_size(bytes, sheet.screen) || !state.session.claim(id) {
             return Err("invalid drawing");
@@ -559,7 +594,8 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
                 thread::sleep(Duration::from_millis(12));
                 let eligible = {
                     let state = lock(&app);
-                    state.session.latest_completed(id)
+                    sheet.desktop == DESKTOP.load(Ordering::SeqCst)
+                        && state.session.latest_completed(id)
                         && state.config.prefs.paste
                         && state.config.prefs.shortcut == binding
                 };

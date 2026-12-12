@@ -4,6 +4,7 @@ use tauri::WebviewWindow;
 
 unsafe extern "C" {
     fn sf_display(display: *mut Display) -> bool;
+    fn sf_listen_for_changes(changed: extern "C" fn());
     fn sf_position(handle: *mut c_void, display: Display) -> bool;
     fn sf_preferences(handle: *mut c_void);
     fn sf_capture(display: Display, pixels: *mut u8) -> i32;
@@ -19,6 +20,11 @@ unsafe extern "C" {
     fn sf_modifiers() -> u32;
     fn sf_released(binding: *const std::ffi::c_char) -> bool;
     fn sf_paste(ptr: *mut c_void, sequence: u64, binding: *const std::ffi::c_char) -> bool;
+}
+
+pub fn listen_for_changes(_window: &WebviewWindow) {
+    // Registration lasts for this process. The callback holds no borrowed data.
+    unsafe { sf_listen_for_changes(crate::runtime::interrupted) };
 }
 
 pub fn display() -> Result<Display, &'static str> {

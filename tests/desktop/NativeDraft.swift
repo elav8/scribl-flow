@@ -68,9 +68,16 @@ func label(_ text: String, x: CGFloat, y: CGFloat) -> NSTextField {
     return field
 }
 let status = label("No image pasted", x: 24, y: 16)
-let active = label("Inactive", x: 580, y: 16)
+let active = label("Inactive", x: 452, y: 16)
+let changeFocus = NSButton(checkboxWithTitle: "Switch draft on return", target: nil, action: nil)
+changeFocus.frame = NSRect(x: 830, y: 14, width: 270, height: 26)
+content.addSubview(changeFocus)
 let center = NotificationCenter.default
 let becameKey = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in
+    if changeFocus.state == .on {
+        changeFocus.state = .off
+        window.makeFirstResponder(second)
+    }
     active.stringValue = "Active draft"
 }
 let lostKey = center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { _ in
@@ -89,6 +96,26 @@ func draft(_ title: String, y: CGFloat) -> Draft {
     content.addSubview(field)
     return field
 }
+final class DraftWindowActions: NSObject {
+    @objc func activateDraft(_ sender: Any) {
+        // A background test window can have a first responder while the
+        // foreground application is still a different process.
+        NSApp.activate()
+        window.makeKeyAndOrderFront(sender)
+        window.makeFirstResponder(first)
+        if !NSApp.isActive {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+        }
+    }
+}
+let actions = DraftWindowActions()
+let activateButton = NSButton(title: "Focus first draft", target: actions,
+                              action: #selector(DraftWindowActions.activateDraft(_:)))
+activateButton.frame = NSRect(x: 580, y: 5, width: 160, height: 38)
+content.addSubview(activateButton)
 let first = draft("Design draft", y: 380)
 let second = draft("Separate draft", y: 160)
 let field = NSTextField(frame: NSRect(x: 830, y: 60, width: 260, height: 28))
@@ -102,7 +129,12 @@ if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseL
 } else {
     window.center()
 }
-window.makeKeyAndOrderFront(nil)
-window.makeFirstResponder(first)
-app.activate()
+let launched = center.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: app, queue: .main) { _ in
+    window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(first)
+    app.activate()
+}
+let closed = center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+    app.terminate(nil)
+}
 app.run()

@@ -9,6 +9,18 @@ typedef struct {
     double scale;
 } SFDisplay;
 
+void sf_listen_for_changes(void (*changed)(void)) {
+    void (^notify)(NSNotification *) = ^(NSNotification *event) { (void)event; changed(); };
+    [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidChangeScreenParametersNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:notify];
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSString *name in @[NSWorkspaceScreensDidSleepNotification, NSWorkspaceWillSleepNotification,
+                             NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceDidWakeNotification]) {
+        [workspace addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:notify];
+    }
+}
+
 static uint32_t screenID(NSScreen *screen) {
     return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 }
@@ -281,10 +293,23 @@ static SFDraft *focusedDraft(pid_t pid) {
     if (![attribute(field, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXTextAreaRole] ||
         [attribute(field, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole])
         return skipDraft("unsupported input");
-    if (![attribute(field, kAXFocusedAttribute) isEqual:@YES] ||
-        ![attribute(field, kAXEnabledAttribute) isEqual:@YES] ||
-        ![attribute(field, kAXWindowAttribute) isEqual:window])
-        return skipDraft("inactive control");
+    if (![attribute(field, kAXFocusedAttribute) isEqual:@YES]) return skipDraft("field lost focus");
+    CFTypeRef flag = NULL;
+    AXError status = AXUIElementCopyAttributeValue(target, kAXEnabledAttribute, &flag);
+    if (status == kAXErrorSuccess) {
+        id enabled = CFBridgingRelease(flag);
+        if (![enabled isEqual:@YES]) return skipDraft("disabled field");
+    } else if (status == kAXErrorAttributeUnsupported) {
+        // Some NSTextView providers omit AXEnabled entirely. Require a
+        // writable selection in addition to the writable value below. A
+        // timeout, missing value or explicit false can never use this path.
+        Boolean editable = false;
+        if (AXUIElementIsAttributeSettable(target, kAXSelectedTextAttribute, &editable)
+            != kAXErrorSuccess || !editable) return skipDraft("selection not editable");
+    } else {
+        return skipDraft(status == kAXErrorNoValue ? "no enabled value" : "enabled check failed");
+    }
+    if (![attribute(field, kAXWindowAttribute) isEqual:window]) return skipDraft("field window mismatch");
     if (!visibleDraft(field, window)) return skipDraft("not visible");
     Boolean writable = false;
     if (AXUIElementIsAttributeSettable(target, kAXValueAttribute, &writable) != kAXErrorSuccess ||

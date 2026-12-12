@@ -2,7 +2,7 @@ use super::{windows_focus, Display, Frame};
 use ::windows::{
     core::w,
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::*,
         System::{
             DataExchange::*,
@@ -12,6 +12,7 @@ use ::windows::{
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::*,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
     },
@@ -20,6 +21,40 @@ use std::{ffi::c_void, io::Cursor, mem::size_of, ptr, thread, time::Duration};
 use tauri::WebviewWindow;
 
 pub use windows_focus::Draft;
+
+// Observe only our own top-level window. No hooks into other applications.
+unsafe extern "system" fn changes(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_DISPLAYCHANGE
+        || (msg == WM_POWERBROADCAST
+            && matches!(
+                w.0 as u32,
+                PBT_APMSUSPEND
+                    | PBT_APMRESUMECRITICAL
+                    | PBT_APMRESUMEAUTOMATIC
+                    | PBT_APMRESUMESUSPEND
+            ))
+    {
+        crate::runtime::interrupted();
+    }
+    if msg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(changes), id) };
+    }
+    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+}
+
+pub fn listen_for_changes(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        // Registered once at setup on this window's thread.
+        let _ = unsafe { SetWindowSubclass(hwnd, Some(changes), 1, 0) };
+    }
+}
 
 pub fn display() -> Result<Display, &'static str> {
     // Tauri's Windows manifest opts into per-monitor DPI awareness.

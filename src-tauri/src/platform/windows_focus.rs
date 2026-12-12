@@ -195,6 +195,12 @@ fn native(origin: Origin, hwnd: HWND, class: String) -> Option<Draft> {
     })
 }
 
+fn trace(stage: &str) {
+    if std::env::var_os("SCRIBL_TIMINGS").is_some() {
+        eprintln!("scribl-flow {stage}");
+    }
+}
+
 pub fn current() -> Option<Draft> {
     let origin = foreground();
     let focus = focused_hwnd(origin)?;
@@ -207,6 +213,7 @@ pub fn current() -> Option<Draft> {
     if !host.starts_with("chrome_widgetwin_") {
         return None;
     }
+    trace("checking web draft");
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let _com = ComGuard;
@@ -214,6 +221,7 @@ pub fn current() -> Option<Draft> {
             CoCreateInstance(&CUIAutomation8, None::<&IUnknown>, CLSCTX_INPROC_SERVER).ok()?;
         uia.SetConnectionTimeout(150).ok()?;
         uia.SetTransactionTimeout(150).ok()?;
+        trace("checking web focus");
         let element = uia.GetFocusedElement().ok()?;
         let control = element.CurrentControlType().ok()?;
         if (control != UIA_EditControlTypeId && control != UIA_DocumentControlTypeId)
@@ -224,6 +232,7 @@ pub fn current() -> Option<Draft> {
         {
             return None;
         }
+        trace("checking web geometry");
         let element_pid = u32::try_from(element.CurrentProcessId().ok()?).ok()?;
         let rect = element.CurrentBoundingRectangle().ok()?;
         if element_pid != origin.1
@@ -232,18 +241,25 @@ pub fn current() -> Option<Draft> {
         {
             return None;
         }
+        trace("checking web identity");
         let id = runtime_id(&element)?;
         let handle = element.CurrentNativeWindowHandle().ok()?;
+        trace("checking multiline role");
         if !web_draft(
             &host,
             &element.CurrentAriaRole().ok()?.to_string(),
             &element.CurrentAriaProperties().ok()?.to_string(),
-        ) || handle == root
+        ) {
+            return None;
+        }
+        trace("checking distinct web element");
+        if handle == root
             || handle == focus
             || id == runtime_id(&uia.ElementFromHandle(focus).ok()?)?
         {
             return None;
         }
+        trace("checking web writability");
         // Require positive proof of writability on the focused web element itself.
         if let Ok(pattern) = element.GetCurrentPattern(UIA_ValuePatternId) {
             if pattern
@@ -270,6 +286,7 @@ pub fn current() -> Option<Draft> {
                 return None;
             }
         }
+        trace("rechecking web window");
         if focused_hwnd(origin)? != focus || foreground() != origin {
             return None;
         }
