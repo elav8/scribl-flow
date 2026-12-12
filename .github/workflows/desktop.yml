@@ -1,0 +1,138 @@
+name: Desktop
+on:
+  # Pull requests supply the two required checks. A separate push run
+  # packages the exact commit that reached the default branch.
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: universal-apple-darwin
+            package: dmg
+            flags: ''
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            package: nsis
+            # Keep the installed executable byte-identical to the Cargo artifact.
+            flags: '--no-binary-patching'
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.target }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Prepare Rust
+        shell: bash
+        run: |
+          rustup default stable
+          rustup component add clippy rustfmt
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          rustc -Vv
+          echo "RUST_ID=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &rust-paths |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+            !src-tauri/target/**/bundle
+            !src-tauri/target/**/incremental
+          key: desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install chromium
+      - run: pnpm test
+      - name: Exercise the Mac renderer in WebKit
+        if: runner.os == 'macOS'
+        run: |
+          pnpm exec playwright install webkit
+          pnpm exec playwright test --browser webkit
+      - name: Measure local crops and rendering
+        timeout-minutes: 5
+        run: pnpm bench
+      - name: Native checks
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Package the desktop application
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.package }} ${{ matrix.flags }} --ci -- --locked
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.rust-cache.outputs.cache-hit != 'true' && github.event_name == 'push'
+        with:
+          path: *rust-paths
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Prepare a disposable Electron test host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'electron.zip'
+          Invoke-WebRequest 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82') {
+            throw 'Electron package integrity check failed'
+          }
+          Expand-Archive $archive (Join-Path $env:RUNNER_TEMP 'electron')
+      - name: Install and exercise Windows desktop
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/desktop/windows.ps1 -Bundle 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+      - name: Install and launch on macOS
+        if: runner.os == 'macOS'
+        run: bash tests/desktop/macos.sh src-tauri/target/universal-apple-darwin/release/bundle
+      - name: Collect package and digest
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          dir="src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.package }}"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            cp "$dir"/*.dmg artifacts/
+          else
+            cp "$dir"/*.exe artifacts/
+          fi
+          cd artifacts
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            shasum -a 256 ./*.dmg > SHA256SUMS
+          else
+            sha256sum ./*.exe > SHA256SUMS
+          fi
+          cat SHA256SUMS
+          echo "$GITHUB_SHA" > REVISION
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scribl-flow-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.ref == 'refs/heads/develop' && 90 || 14 }}

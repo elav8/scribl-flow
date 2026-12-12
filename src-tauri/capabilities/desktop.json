@@ -1,0 +1,12 @@
+{
+  "identifier": "desktop",
+  "description": "Local drawing and settings windows may receive native session events.",
+  "windows": [
+    "settings",
+    "overlay"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

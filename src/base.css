@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#212225, #f5f5f6);
+  --muted: light-dark(#656871, #b9bbc2);
+  --surface: light-dark(#fdfdfd, #28282b);
+  --border: light-dark(#00000019, #ffffff23);
+  --inset: light-dark(#f2f4f6, #191a1d);
+  --dot: light-dark(#cdd1d7, #3b3c43);
+  --off: light-dark(#c6c8cd, #606067);
+  --switch: light-dark(#1478f6, #2187fa);
+  --shadow: light-dark(#1c25301c, #0006);
+  --key: light-dark(#f0f1f3, #404145);
+  --ink: #ed432d;
+  --weight: 4px;
+  color: var(--text);
+  font: 400 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  overflow: hidden;
+}
+* { box-sizing: border-box }
+html, body, main { width: 100%; height: 100%; margin: 0; background: transparent }
+button, input, label { cursor: pointer }
+button { font: inherit; border: none; background: transparent; color: inherit; border-radius: 7px }
+button:disabled { opacity: .4; cursor: default }
+button:enabled:hover { background: var(--border) }
+button:active:enabled { transform: translateY(1px) }
+:focus-visible { outline: 2px solid var(--switch); outline-offset: 2px }
+canvas { display: block; touch-action: none; cursor: crosshair }
+[hidden] { display: none !important }
+.switch-line, .row, .practice-header, .practice-header span, #chord, .swatches {
+  display: flex; align-items: center; justify-content: space-between; gap: 7px;
+}
+.swatches label { display: grid; place-items: center; height: 36px; flex: 1 }
+.swatches input {
+  appearance: none; -webkit-appearance: none; background: var(--swatch);
+  width: 20px; height: 20px; margin: 0; border-radius: 50%; border: 1px solid var(--border);
+}
+.swatches input:checked { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--text) }
+.swatches input:focus-visible { outline-offset: 5px }
+input[type=range] { flex: 1; min-width: 0; accent-color: var(--switch); margin: 0 5px; height: 25px }
+.popover, .tools, .notice, .palette {
+  background: var(--surface); border-radius: 18px;
+  box-shadow: 0 5px 16px var(--shadow), 0 2px 6px var(--shadow), 0 0 0 1px var(--border);
+}
+[data-view=settings] main { display: grid; place-items: center }
+.popover { width: min(calc(100% - 20px), 340px); padding: 9px }
+.practice { background: var(--inset); overflow: hidden; border-radius: 11px }
+.practice-header { padding: 4px 5px 0 12px; color: var(--muted); font-size: 12px; font-weight: 500 }
+.practice-header svg { color: var(--ink); filter: drop-shadow(0 0 .6px var(--muted)) }
+#clear { padding: 6px 9px }
+.practice canvas {
+  width: 100%; height: auto; aspect-ratio: 260 / 81;
+  background: radial-gradient(circle, var(--dot) .85px, transparent 1px) center center / 14px 14px;
+}
+.options { padding: 0 9px }
+.row { min-height: 43px; font-weight: 500; border-top: 1px solid var(--border) }
+.colors { border: 0; padding-top: 6px }
+.colors .swatches { gap: 0; flex: 1; min-width: 0 }
+.colors>span, .size>span:first-child { width: 44px; flex-shrink: 0 }
+.size { border: 0; min-height: 37px; padding-bottom: 6px }
+.tip { display: grid; place-items: center; width: 17px }
+.tip:before {
+  content: ""; height: var(--weight); width: var(--weight); border-radius: 50%;
+  background: var(--ink); box-shadow: 0 0 0 1px var(--border);
+}
+output { font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 400; color: var(--muted); width: 35px; text-align: right }
+.shortcut { padding-top: 6px }
+#keys { padding: 4px 0 4px 4px; min-height: 34px }
+#chord { gap: 4px; justify-content: flex-end; flex-wrap: wrap; font-size: 12px }
+kbd {
+  background: var(--key); color: var(--text); font: 500 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 4px 7px; min-width: 25px; border-radius: 6px; box-shadow: 0 1px 0 var(--border); text-align: center;
+}
+#hint { font-size: 12px; color: var(--muted); margin: 0 0 11px }
+#hint.warning { color: light-dark(#b53320,#ff9986) }
+#hint button, #allow-paste { padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 2px }
+#allow-paste { font-size: 12px; color: var(--muted); margin-left: auto }
+#hint button:hover, #allow-paste:hover { color: var(--text) }
+.paste label { flex: 1 }
+input[role=switch] {
+  appearance: none; -webkit-appearance: none; margin: 0; width: 35px; height: 21px; flex-shrink: 0;
+  padding: 2px; border: 0; border-radius: 22px; background: var(--off);
+}
+input[role=switch]::before {
+  content: ""; display: block; width: 17px; height: 17px; border-radius: 50%;
+  background: white; box-shadow: 0 1px 3px #0003;
+}
+input[role=switch]:checked { background: var(--switch) }
+input[role=switch]:checked::before { transform: translateX(14px) }
+@media (prefers-reduced-motion: no-preference) {
+  input[role=switch]::before { transition: transform .12s ease-out }
+  input[role=switch] { transition: background .12s ease-out }
+}

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:">
+  <title>Ridge · Logo studies</title>
+  <style>
+    * { box-sizing: border-box }
+    :root { color: #193c39; background: #f1f0e9; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif }
+    body { margin: 0; min-height: 100vh; display: grid; align-content: center; justify-content: center; padding: 4vw }
+    main { width: min(1200px, 92vw); display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(240px,1fr); gap: 28px; align-items: stretch }
+    header { grid-column: 1/-1; display: flex; align-items: center; justify-content: space-between; gap: 22px }
+    h1 { font-size: 26px; margin: 0; font-weight: 650; letter-spacing: -.8px }
+    header span, small { color: #5b6c66; font-size: 13px }
+    canvas { display: block; width: 100%; border-radius: 22px }
+    aside { padding: 23px; background: #fffefa; border-radius: 22px; display: flex; flex-direction: column; gap: 14px }
+    h2 { margin: 0; font-size: 17px; font-weight: 600 }
+    [role=textbox] { border: 1px solid #d2d8d0; border-radius: 12px; overflow: auto; min-height: 66px; padding: 13px; background: #fff }
+    [role=textbox]:focus { outline: 2px solid #347d70; outline-offset: 2px }
+    [role=textbox]:empty:before { content: attr(data-hint); color: #73837f }
+    #first { flex: 1 }
+    img { display: block; width: 100%; height: auto; max-height: 30vh; object-fit: contain }
+    label { font-weight: 500; font-size: 13px }
+    @media (max-width: 750px) { main { grid-template-columns: 1fr } }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Ridge / Logo studies</h1><span>Round 03</span></header>
+    <canvas width="1440" height="960" aria-label="Six original mountain logos"></canvas>
+    <aside>
+      <h2>Design feedback</h2>
+      <div id="first" aria-label="Design feedback" aria-multiline="true" role="textbox" contenteditable="true" data-hint="Paste a sketch here"></div>
+      <label for="second">Separate draft</label>
+      <div id="second" aria-label="Separate draft" aria-multiline="true" role="textbox" contenteditable="true" data-hint="Another idea"></div>
+      <small id="status" role="status">Local only. Nothing gets sent.</small>
+    </aside>
+  </main>
+  <script>
+    // Use both the unadorned grid and the entire page as synthetic screenshots.
+    function drawBoard(bg, logo, gutters) {
+      const c = document.querySelector('canvas').getContext('2d')
+      c.setTransform(2,0,0,2,0,0)
+      c.fillStyle = bg
+      c.fillRect(0,0,720,480)
+      const fill = (d, color = logo) => { c.fillStyle = color; c.fill(new Path2D(d), 'evenodd') }
+      const line = (d, width, color = logo) => {
+        c.lineJoin = c.lineCap = 'round'; c.lineWidth = width
+        c.strokeStyle = color; c.stroke(new Path2D(d))
+      }
+      const dot = (x, y, radius, color = logo) => {
+        c.fillStyle = color; c.beginPath(); c.arc(x,y,radius,0,Math.PI * 2); c.fill()
+      }
+      if (gutters) {
+        c.globalAlpha = 0.095
+        line('M240 0V480 M480 0V480 M0 240H720', 1.4)
+        c.globalAlpha = 1
+      }
+      for (let i = 0; i < 6; i++) {
+        c.save()
+        c.translate(120 + (i % 3) * 240, 120 + Math.floor(i / 3) * 240)
+        if (i === 0) {
+          dot(0,0,70)
+          fill('M-84 28 L-24 -28 L-2 -6 L24 -42 L81 29 L81 82 L-84 82Z',bg)
+          fill('M-61 30 L-24 -7 L-3 14 L-24 39 L-55 39Z M-12 39 L26 -12 L61 30 L55 39Z')
+          dot(-18,-42,9,bg)
+        } else if (i === 1) {
+          dot(41,-43,19)
+          fill('M-86 52 L-16 -60 L15 -10 L28 -29 L85 52 L48 52 L28 21 L9 52 L-26 52 L-2 15 L-16 -8 L-52 52Z')
+        } else if (i === 2) {
+          line('M-76 38 L-28 -40 L0 4 L28 -40 L76 38 M-43 38 L-27 12 L-11 38 H43 L28 12 L13 38',12)
+          dot(0,-49,11)
+        } else if (i === 3) {
+          fill('M-70 54V-6A70 70 0 0 1 70 -6V54Z')
+          dot(21,-39,14,bg)
+          line('M-78 22 L-26 -26 L6 7 L32 -8 L78 23 M-79 48 L-26 0 L6 33 L32 18 L78 49',8,bg)
+        } else if (i === 4) {
+          dot(0,2,65)
+          fill('M-75 2 Q-47 1 -34 -12 Q-17 -29 -3 -8 Q13 12 30 -4 Q48 -20 76 -9 V74 H-75Z',bg)
+          line('M-59 20 Q-37 2 -19 16 T19 16 T59 16 M-40 44 Q-27 33 -9 44 T38 41',12)
+        } else {
+          fill('M-77 45 L-12 -60 L3 -35 L-47 45Z M-34 45 L17 -38 L33 -12 L-3 45Z M11 45 L42 -3 L73 45Z')
+          dot(51,-44,14)
+        }
+        c.restore()
+      }
+    }
+    drawBoard('#fffefa', '#18383b', true)
+    // A disposable Windows runner observes only the title of this test
+    // window, so an insertion must arrive through a real paste event.
+    const native = new URLSearchParams(location.search).has('native')
+    let count = 0, returns = 0, pastes = 0
+    function report() {
+      if (native) document.title = 'Ridge ' + [document.activeElement.id, count, pastes, returns].join('-')
+    }
+    if (native) {
+      let change = false
+      window.addEventListener('blur', () => { change = count === 1 })
+      window.addEventListener('focus', () => {
+        if (change) document.getElementById('second').focus()
+        report()
+      })
+      document.addEventListener('focusin', report)
+      document.getElementById('first').focus()
+      report()
+    }
+    const status = document.getElementById('status')
+    document.addEventListener('paste', event => {
+      event.preventDefault()
+      pastes++
+      report()
+      const file = [...event.clipboardData.files].find(f => f.type === 'image/png')
+      if (!file || !event.target.matches('[role=textbox]')) return
+      const img = new Image()
+      img.onload = () => {
+        status.textContent = 'Image ' + (++count) + ' · ' + img.naturalWidth + ' × ' + img.naturalHeight + ' px · ' + event.target.id
+        URL.revokeObjectURL(img.src)
+        report()
+      }
+      img.alt = 'Pasted sketch'
+      img.src = URL.createObjectURL(file)
+      event.target.append(img)
+    })
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return
+      event.preventDefault()
+      returns++
+      report()
+      status.textContent = 'Unexpected Enter'
+    })
+  </script>
+</body>
+</html>
