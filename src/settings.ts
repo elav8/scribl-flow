@@ -1,0 +1,196 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { Paper, sample, type Point } from './ink'
+import { element, keys, record, swatches, type Preferences, type Settings } from './model'
+import { star } from './star'
+
+const help = 'Hold for a quick sketch. Tap for Draw Mode.'
+
+export async function settings(root: HTMLElement) {
+  root.innerHTML = `
+    <section class="popover" aria-label="scribl-flow settings">
+      <div class="practice">
+        <div class="practice-header">
+          <span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
+              <path d="m4 14-1 5 5-1L21 5l-4-4L4 14Zm10-10 4 4M10 21h11"/>
+            </svg>Try drawing here
+          </span>
+          <button id="clear">Clear</button>
+        </div>
+        <canvas role="img" aria-label="Practice pad. Drag to try your marker."></canvas>
+      </div>
+      <div class="options">
+        <div class="row colors" role="radiogroup" aria-label="Color">
+          <span>Color</span>
+          <div class="swatches">${swatches('color')}</div>
+        </div>
+        <label class="row size">
+          <span>Size</span>
+          <input id="weight" type="range" min="1" max="16" step="1" aria-label="Marker size">
+          <span class="tip" aria-hidden="true"></span>
+          <output for="weight"></output>
+        </label>
+        <div class="row shortcut">
+          <span id="label">Shortcut</span>
+          <button id="keys" aria-labelledby="label chord" aria-describedby="hint"><span id="chord"></span></button>
+        </div>
+        <div id="hint" role="status"></div>
+        <label class="row">
+          <span>Auto-paste</span>
+          <input type="checkbox" role="switch" name="paste">
+        </label>
+        <label class="row">
+          <span id="start-label">Start at login</span>
+          <input type="checkbox" role="switch" name="login">
+        </label>
+      </div>
+    </section>`
+
+  const clear = element<HTMLButtonElement>('#clear')
+  const size = element<HTMLInputElement>('#weight')
+  const pad = element<HTMLCanvasElement>('canvas')
+  const paste = element<HTMLInputElement>('[name=paste]')
+  const login = element<HTMLInputElement>('[name=login]')
+  const shortcut = element<HTMLButtonElement>('#keys')
+  const chord = element('#chord')
+  const hint = element('#hint')
+  const colors = [...document.querySelectorAll<HTMLInputElement>('[name=color]')]
+  let state: Settings = await invoke('get_settings')
+  let playing = false
+  let recording = false
+  let pending = 0
+  let queued = Promise.resolve()
+  const pen = () => ({
+    color: colors.find(r => r.checked)?.value ?? state.prefs.color,
+    size: size.valueAsNumber,
+  })
+  const paper = new Paper(pad, pen, () => {
+    clear.disabled = playing && !paper.strokes.length
+  }, () => {
+    if (!playing) {
+      playing = true
+      paper.clear()
+    }
+    if (recording) shortcut.blur()
+  })
+  paper.mac = state.mac
+
+  function renderSample() {
+    if (playing) return
+    const ctx = paper.ctx
+    const scale = pad.clientWidth / 260
+    const marker = pen()
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches
+    const [r, g, b] = marker.color.slice(1).match(/../g)!.map(s => parseInt(s, 16))
+    const brightness = 0.213 * r! + 0.715 * g! + 0.072 * b!
+    ctx.clearRect(0, 0, pad.clientWidth, pad.clientHeight)
+    for (const path of star) {
+      const points = path.map(([x,y]): Point => [x * scale, y * scale])
+      if (dark ? brightness < 78 : brightness > 174) {
+        sample(ctx, { points, color: dark ? '#ebeff7b3' : '#1c202885', size: marker.size + 1.8 })
+      }
+      sample(ctx, { ...marker, points })
+    }
+    clear.disabled = false
+  }
+
+  function preview() {
+    root.style.setProperty('--ink', pen().color)
+    root.style.setProperty('--weight', size.value + 'px')
+    element<HTMLOutputElement>('output').value = size.value + ' px'
+    size.setAttribute('aria-valuetext', size.value + (size.value === '1' ? ' pixel' : ' pixels'))
+    renderSample()
+  }
+
+  function showShortcut(message?: string) {
+    chord.replaceChildren()
+    if (recording) chord.textContent = 'Press keys…'
+    else for (const part of keys(state.prefs.shortcut, state.mac)) {
+      const cap = document.createElement('kbd')
+      cap.textContent = part
+      chord.append(cap)
+    }
+    hint.textContent = message || (recording ? 'Use a modifier and a key. Esc cancels.' : state.warning || help)
+    hint.classList.toggle('warning', Boolean(message || (!recording && state.warning)))
+    paste.title = state.mac && !state.pasteAccess ? 'Clipboard only until Accessibility is allowed from the menu bar.' : ''
+  }
+
+  function sync() {
+    const prefs = state.prefs
+    for (const input of colors) input.checked = input.value === prefs.color
+    size.value = String(prefs.size)
+    paste.checked = prefs.paste
+    login.checked = prefs.login
+    element('#start-label').textContent = state.mac ? 'Start at login' : 'Start with Windows'
+    showShortcut()
+    preview()
+  }
+
+  function change(patch: Partial<Preferences>) {
+    pending++
+    queued = queued.then(async () => {
+      let error = ''
+      try { state = await invoke<Settings>('configure', { patch }) }
+      catch (e) { error = String(e) }
+      if (!--pending) {
+        sync()
+        if (error) showShortcut(error)
+      }
+    })
+  }
+
+  function edit(enabled: boolean) {
+    if (recording === enabled) return
+    recording = enabled
+    showShortcut()
+    void invoke('recording', { enabled })
+  }
+
+  shortcut.onclick = () => {
+    shortcut.focus()
+    edit(!recording)
+  }
+  shortcut.onblur = () => edit(false)
+  window.addEventListener('blur', () => edit(false))
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      if (recording) edit(false)
+      else void invoke('hide_settings')
+      return
+    }
+    if (!recording || e.key === 'Tab') return
+    e.preventDefault()
+    if (e.repeat || ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
+    const value = record(e)
+    if (!value) return showShortcut('Add a modifier to a letter, number or Space.')
+    edit(false)
+    change({ shortcut: value })
+  })
+  clear.onclick = () => {
+    playing = true
+    paper.clear()
+  }
+  for (const input of colors) input.onchange = () => {
+    preview()
+    change({ color: input.value })
+  }
+  size.oninput = preview
+  size.onchange = () => change({ size: size.valueAsNumber })
+  paste.onchange = () => change({ paste: paste.checked })
+  login.onchange = () => change({ login: login.checked })
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderSample)
+  new ResizeObserver(() => {
+    if (!pad.clientWidth || !pad.clientHeight) return
+    paper.resize(Math.round(pad.clientWidth * devicePixelRatio), Math.round(pad.clientHeight * devicePixelRatio))
+    renderSample()
+  }).observe(pad)
+
+  await listen<Settings>('settings-changed', ({ payload }) => {
+    if (!pending) { state = payload; sync() }
+  })
+  await listen('same-shortcut', () => edit(false))
+  sync()
+}
