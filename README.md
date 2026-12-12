@@ -46,3 +46,7 @@ Check the outline for sensitive details. Screenshots can include nearby content.
 This is an early desktop build for macOS 14+ and Windows x64. Test installers live in [GitHub Actions](https://github.com/elav8/scribl-flow/actions/workflows/desktop.yml?query=branch%3Adevelop+event%3Apush). The Mac build uses a local ad hoc signature. The Windows installer is unsigned. Read the [install guide](docs/install.md) before opening either one.
 
 [Verification and limits](docs/verification.md) · [Changes](CHANGELOG.md) · [Report an issue](https://github.com/elav8/scribl-flow/issues)
+
+## How it started
+
+A logo was easier to sketch on paper and photograph than to describe in a prompt. The [redacted development conversation](code-sessions/2026-12-12-first-build.txt) follows that first sketch through the decision to use one shortcut for drawing and copying.

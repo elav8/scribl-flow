@@ -51,6 +51,10 @@ pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-binary-patc
 
 Look in `src-tauri/target/<target>/release/bundle/` for the installer. Run `pnpm icons` after editing [the original mark](assets/mark.svg). Use `pnpm demo` with Chromium and FFmpeg installed to regenerate the sample GIF and both settings images from local fixtures.
 
+## Sharing a development session
+
+The text in `code-sessions/` is a historical conversation. For any future transcript, get the participants’ consent, export only visible messages and review the exact text before staging it. Keep raw logs, images, private links, personal details and credentials outside the repository.
+
 ## Reporting a problem
 
 Include the OS, display scale, exact gesture and expected clipboard result. Use synthetic designs and empty test drafts. Keep personal screenshots, clipboard contents, signing material and local paths out of issues, recordings and commits. Include a regression test for behavior changes. Open pull requests against `develop`.

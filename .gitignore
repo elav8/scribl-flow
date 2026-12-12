@@ -6,6 +6,9 @@
 /test-results/
 /playwright-report/
 /artifacts/
+# Keep raw chat exports out of the public conversation archive.
+/code-sessions/*.json
+/code-sessions/*.jsonl
 *.log
 *.local
 *.key
