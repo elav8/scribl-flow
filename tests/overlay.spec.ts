@@ -327,7 +327,7 @@ for (const mac of [true, false]) {
   })
 }
 
-test('a Cyrillic keyboard can undo and switch paper outside composition', async ({ page }) => {
+test('non-Latin letters and vowel signs can undo and switch paper outside composition', async ({ page }) => {
   await setup(page, {mac: false})
   await page.mouse.click(150, 200)
   const guide = page.locator('#guide')
@@ -337,19 +337,25 @@ test('a Cyrillic keyboard can undo and switch paper outside composition', async 
       {key: 'я', code: 'KeyZ', ctrlKey: true, isComposing: true},
       {key: 'я', code: 'KeyZ', ctrlKey: true, shiftKey: true},
       {key: 'и', code: 'KeyB', isComposing: true},
+      {key: 'Dead', code: 'KeyZ', ctrlKey: true},
+      {key: 'Process', code: 'KeyB'},
     ]) document.dispatchEvent(new KeyboardEvent('keydown', event))
   })
   await expect(guide).toBeVisible()
   await expect(page.locator('#use-screen')).toHaveAttribute('aria-pressed', 'true')
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown',
-    {key: 'я', code: 'KeyZ', ctrlKey: true})))
-  await expect(guide).toBeHidden()
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown',
-    {key: 'и', code: 'KeyB'})))
-  await expect(page.locator('#use-blank')).toHaveAttribute('aria-pressed', 'true')
-  await page.mouse.click(330, 145)
+  // First Cyrillic letters, then combining marks from Indic and Thai layouts.
+  const layouts = [['я', 'и', '#use-blank'], ['\u0902', '\u0e34', '#use-screen']] as const
+  for (const [z, b, tool] of layouts) {
+    await page.evaluate(key => document.dispatchEvent(new KeyboardEvent('keydown',
+      {key, code: 'KeyZ', ctrlKey: true})), z)
+    await expect(guide).toBeHidden()
+    await page.evaluate(key => document.dispatchEvent(new KeyboardEvent('keydown',
+      {key, code: 'KeyB'})), b)
+    await expect(page.locator(tool)).toHaveAttribute('aria-pressed', 'true')
+    await page.mouse.click(330, 145)
+  }
   await finish(page)
-  expect((await inspect(page)).counts.screen).toBe(0)
+  expect((await inspect(page)).counts.screen).toBeGreaterThan(0)
 })
 
 test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {

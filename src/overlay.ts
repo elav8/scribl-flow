@@ -282,11 +282,11 @@ export async function overlay(root: HTMLElement) {
   document.addEventListener('keydown', e => {
     if (!sheet || e.repeat) return
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return }
-    if (sheet.done || e.isComposing) return
+    if (sheet.done || e.isComposing || e.key === 'Dead' || e.key === 'Process') return
     // Prefer the typed character on Latin layouts, including remapped keys.
-    // Non-Latin letters and control characters use the physical shortcut.
+    // Use physical keys for non-Latin letters, combining marks and control codes.
     const printable = e.key.length === 1 && e.key.charCodeAt(0) >= 32
-    const nonLatin = /^\p{Letter}$/u.test(e.key) && !/\p{Script=Latin}/u.test(e.key)
+    const nonLatin = /^[\p{Letter}\p{Mark}]$/u.test(e.key) && !/\p{Script=Latin}/u.test(e.key)
     const code = printable && !nonLatin ? 'Key' + e.key.toUpperCase() : e.code
     if (code === 'KeyB' && !e.altKey && !e.metaKey) {
       e.preventDefault()
