@@ -2304,7 +2304,7 @@ mod tests {
     impl Canvas {
         fn new(w: u32, h: u32, bg: [u8; 3]) -> Self {
             let mut rgba = vec![255u8; (w as usize) * (h as usize) * 4];
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px[0] = bg[0];
                 px[1] = bg[1];
                 px[2] = bg[2];
@@ -2721,7 +2721,7 @@ mod tests {
         let h = 300u32;
         let mut noise = vec![255u8; (w as usize) * (h as usize) * 4];
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-        for px in noise.chunks_exact_mut(4) {
+        for px in noise.as_chunks_mut::<4>().0 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;

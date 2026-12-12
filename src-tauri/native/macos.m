@@ -81,7 +81,6 @@ int sf_capture(SFDisplay display, uint8_t *pixels) {
             if (!excluded.count) { dispatch_semaphore_signal(ready); return; }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target
                 excludingApplications:excluded exceptingWindows:@[]];
-            if (@available(macOS 14.2, *)) filter.includeMenuBar = YES;
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             config.width = display.width;
             config.height = display.height;

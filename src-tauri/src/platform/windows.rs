@@ -180,7 +180,7 @@ pub fn capture(display: Display) -> Frame {
 }
 
 fn rgba_bgra(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
@@ -286,7 +286,7 @@ fn dib(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             result.extend_from_slice(&buf);
         }
         png::ColorType::Rgb => {
-            for p in buf.chunks_exact(3) {
+            for p in buf.as_chunks::<3>().0 {
                 result.extend_from_slice(&[p[2], p[1], p[0], 255]);
             }
         }
