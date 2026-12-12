@@ -18,6 +18,7 @@ const harness = {
   ready: false,
   pixels: new Uint8Array(0),
   rejectCapture: false,
+  rejectCopy: false,
   delay: 0,
 }
 
@@ -44,6 +45,7 @@ mockIPC(async (cmd, args) => {
     return frame.buffer
   }
   if (cmd === 'complete') {
+    if (harness.rejectCopy) throw 'clipboard busy'
     const bytes = new Uint8Array(args as ArrayBuffer)
     let binary = ''
     for (const n of bytes) binary += String.fromCharCode(n)

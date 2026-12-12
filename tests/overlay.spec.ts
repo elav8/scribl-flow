@@ -117,6 +117,38 @@ test('release before the screen arrives still uses the same contextual frame', a
   expect(copies).toBe(1)
 })
 
+for (const failure of ['encode', 'clipboard']) {
+  test(`a failed ${failure} keeps the sketch and allows another attempt`, async ({ page }) => {
+    await setup(page, { draw: false })
+    await page.mouse.click(190, 240)
+    await page.evaluate(mode => {
+      if (mode === 'clipboard') window.testApp.rejectCopy = true
+      else {
+        const encode = HTMLCanvasElement.prototype.toBlob
+        HTMLCanvasElement.prototype.toBlob = cb => {
+          HTMLCanvasElement.prototype.toBlob = encode
+          cb(null)
+        }
+      }
+    }, failure)
+    await finish(page)
+    await expect(page.locator('.notice')).toContainText('Could not copy')
+    await expect(page.locator('#copy')).toBeEnabled()
+    const commands = await page.evaluate(() => {
+      window.testApp.rejectCopy = false
+      return window.testApp.commands
+    })
+    expect(commands).toContain('retry_export')
+    await page.mouse.click(290, 240)
+    await page.locator('#copy').click()
+    await expect.poll(() => page.evaluate(() => window.testApp.commands.at(-1))).toBe('request_finish')
+    await finish(page)
+    const { w,h,copies,counts } = await inspect(page)
+    expect([w,h,copies]).toEqual([152,52,1])
+    expect(counts.red).toBeGreaterThan(5)
+  })
+}
+
 test('B switches a quick sketch even with shortcut modifiers down', async ({ page }) => {
   await setup(page, { draw: false, objects: [[100,120,310,330]] })
   await page.keyboard.press('Control+Shift+b')

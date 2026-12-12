@@ -272,13 +272,16 @@ fn effect(app: &AppHandle, event: Option<Effect>) {
         }
         Some(Effect::Draw(id)) => emit(app, id, "draw"),
         Some(Effect::Finish(id)) => {
+            let Some(attempt) = lock(app).session.export_attempt(id) else {
+                return;
+            };
             emit(app, id, "finish");
             let app = app.clone();
             // A crashed or unresponsive renderer must never trap the desktop.
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(6));
                 main_thread(&app, move |app| {
-                    if lock(app).session.finishing(id) {
+                    if lock(app).session.export_attempt(id) == Some(attempt) {
                         cancel(app, id, true);
                     }
                 });
@@ -392,6 +395,16 @@ pub fn request_finish(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
     let event = lock(&app).session.finish(id);
     effect(&app, event);
     Ok(())
+}
+
+#[tauri::command]
+pub fn retry_export(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
+    from(&window, "overlay")?;
+    lock(&app)
+        .session
+        .retry_export(id)
+        .then_some(())
+        .ok_or("expired")
 }
 
 fn image_size(bytes: &[u8], screen: Display) -> bool {

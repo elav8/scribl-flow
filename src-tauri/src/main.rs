@@ -98,6 +98,7 @@ fn main() {
             snapshot,
             cancel_session,
             request_finish,
+            retry_export,
             complete,
             request_capture_access
         ])

@@ -216,7 +216,13 @@ export async function overlay(root: HTMLElement) {
       if (s === sheet) reset()
     } catch {
       if (s !== sheet) return
+      // Encoding failures happen before native delivery can claim the image.
+      // Reopen the same session and retire its timeout before enabling Copy.
+      try { await invoke('retry_export', { id: s.id }) }
+      catch { if (s === sheet) cancel(); return }
+      if (s !== sheet) return
       message('Could not copy. Try again or press Esc to cancel.')
+      s.draw = true
       s.done = false
       paper.enabled = true
       tools.hidden = false

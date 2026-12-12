@@ -24,6 +24,7 @@ enum Phase {
 #[derive(Default)]
 pub struct Session {
     serial: Id,
+    attempt: u64,
     phase: Phase,
     down: Option<Instant>,
 }
@@ -83,14 +84,26 @@ impl Session {
         self.phase == Phase::Drawing
     }
 
-    pub fn finishing(&self, id: Id) -> bool {
+    fn finishing(&self, id: Id) -> bool {
         self.serial == id && self.phase == Phase::Finishing
+    }
+
+    pub fn export_attempt(&self, id: Id) -> Option<u64> {
+        self.finishing(id).then_some(self.attempt)
+    }
+
+    pub fn retry_export(&mut self, id: Id) -> bool {
+        if self.finishing(id) {
+            self.phase = Phase::Drawing;
+        }
+        self.serial == id && self.drawing()
     }
 
     pub fn finish(&mut self, id: Id) -> Option<Effect> {
         if self.serial != id || !matches!(self.phase, Phase::Drawing | Phase::Pressed) {
             return None;
         }
+        self.attempt = self.attempt.wrapping_add(1);
         self.phase = Phase::Finishing;
         Some(Effect::Finish(id))
     }
@@ -213,6 +226,24 @@ mod tests {
         session.binding_changed();
         assert_eq!(session.draw(), Some(3));
         assert!(!session.latest_completed(1));
+    }
+
+    #[test]
+    fn failed_encode_is_retryable_and_invalidates_its_timeout() {
+        let mut s = Session::default();
+        let id = s.draw().unwrap();
+        s.finish(id);
+        let first = s.export_attempt(id).unwrap();
+        assert!(!s.retry_export(id + 1));
+        assert!(s.retry_export(id));
+        assert!(s.drawing());
+        assert!(s.export_attempt(id).is_none());
+        assert_eq!(s.press(Instant::now()), Some(Finish(id)));
+        assert_ne!(s.export_attempt(id), Some(first));
+        assert!(s.claim(id));
+        assert!(!s.retry_export(id));
+        assert!(s.complete(id));
+        assert!(!s.retry_export(id));
     }
 
     #[test]
