@@ -44,6 +44,7 @@ export class Paper {
   readonly strokes: Stroke[] = []
   private active: { pointer: number; path: Stroke; rendered: number } | null = null
   private frame = 0
+  private recoverDrag = false
   private sx = 1
   private sy = 1
   enabled = true
@@ -53,10 +54,7 @@ export class Paper {
               private changed: () => void, private begin?: () => void) {
     this.ctx = context(canvas)
     canvas.addEventListener('contextmenu', e => e.preventDefault())
-    canvas.addEventListener('pointerdown', e => {
-      // macOS can translate Control + primary click to a secondary click.
-      if (!this.enabled || !e.isPrimary || this.active ||
-          (e.button !== 0 && !(this.mac && e.ctrlKey && e.button === 2))) return
+    const start = (e: PointerEvent) => {
       e.preventDefault()
       this.begin?.()
       canvas.setPointerCapture(e.pointerId)
@@ -66,8 +64,22 @@ export class Paper {
       this.active = { pointer: e.pointerId, path, rendered: 0 }
       this.add(e)
       this.flush(false)
+    }
+    // A press on the toolbar must never start a stroke as it moves off the control.
+    document.addEventListener('pointerdown', () => { this.recoverDrag = false }, true)
+    canvas.addEventListener('pointerdown', e => {
+      // macOS can translate Control + primary click to a secondary click.
+      if (!this.enabled || !e.isPrimary || this.active ||
+          (e.button !== 0 && !(this.mac && e.ctrlKey && e.button === 2))) return
+      start(e)
     })
     canvas.addEventListener('pointermove', e => {
+      // The press can precede the first visible frame by a few milliseconds.
+      // Recover at the first observed point. Never invent a connecting line.
+      if (this.recoverDrag && this.enabled && e.isPrimary) {
+        this.recoverDrag = false
+        if (!this.active && (e.buttons === 1 || (this.mac && e.ctrlKey && e.buttons === 2))) start(e)
+      }
       if (this.active?.pointer !== e.pointerId) return
       for (const point of e.getCoalescedEvents?.() ?? []) this.add(point)
       this.add(e)
@@ -83,6 +95,10 @@ export class Paper {
         if (this.active?.pointer === e.pointerId) this.seal()
       })
     }
+  }
+
+  arm() {
+    this.enabled = this.recoverDrag = true
   }
 
   resize(width: number, height: number) {

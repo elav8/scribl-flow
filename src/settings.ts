@@ -7,8 +7,6 @@ import markSource from '../assets/mark.svg?raw'
 const svg = new DOMParser().parseFromString(markSource, 'image/svg+xml')
 const mark = new Path2D(svg.querySelector('path')!.getAttribute('d')!)
 
-const help = 'Hold for a quick sketch. Tap for Draw Mode.'
-
 export async function settings(root: HTMLElement) {
   root.innerHTML = `
     <section class="popover" aria-label="scribl-flow settings">
@@ -40,10 +38,11 @@ export async function settings(root: HTMLElement) {
           <button id="keys" aria-labelledby="label chord" aria-describedby="hint"><span id="chord"></span></button>
         </div>
         <div id="hint" role="status"></div>
-        <label class="row">
-          <span>Auto-paste</span>
-          <input type="checkbox" role="switch" name="paste">
-        </label>
+        <div class="row paste">
+          <label for="autopaste">Auto-paste</label>
+          <button id="allow-paste" title="Allow Accessibility for auto-paste" hidden>Allow access…</button>
+          <input type="checkbox" id="autopaste" role="switch" name="paste">
+        </div>
         <label class="row">
           <span id="start-label">Start at login</span>
           <input type="checkbox" role="switch" name="login">
@@ -55,6 +54,12 @@ export async function settings(root: HTMLElement) {
   const size = element<HTMLInputElement>('#weight')
   const pad = element<HTMLCanvasElement>('canvas')
   const paste = element<HTMLInputElement>('[name=paste]')
+  const allowPaste = element<HTMLButtonElement>('#allow-paste')
+  const draw = document.createElement('button')
+  draw.textContent = 'Draw Mode'
+  draw.title = 'Start drawing now'
+  draw.onclick = () => void invoke('draw_now')
+  allowPaste.onclick = () => void invoke('request_paste_access')
   const login = element<HTMLInputElement>('[name=login]')
   const shortcut = element<HTMLButtonElement>('#keys')
   const chord = element('#chord')
@@ -122,9 +127,12 @@ export async function settings(root: HTMLElement) {
       cap.textContent = part
       chord.append(cap)
     }
-    hint.textContent = message || (recording ? 'Use a modifier and a key. Esc cancels.' : state.warning || help)
+    const explanation = message || (recording ? 'Use a modifier and a key. Esc cancels.' : state.warning)
+    if (explanation) hint.textContent = explanation
+    else hint.replaceChildren('Hold for a quick sketch. Tap for ', draw, '.')
     hint.classList.toggle('warning', Boolean(message || (!recording && state.warning)))
-    paste.title = state.mac && !state.pasteAccess ? 'Clipboard only until Accessibility is allowed from the menu bar.' : ''
+    allowPaste.hidden = !state.mac || !paste.checked || state.pasteAccess
+    paste.title = allowPaste.hidden ? '' : 'Clipboard only until you allow Accessibility.'
   }
 
   function sync() {

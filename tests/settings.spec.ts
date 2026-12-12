@@ -48,3 +48,19 @@ test('shortcut recorder handles conflict, cancel, successful rebind and preferen
     paste: false, login: true, shortcut: 'Control+Alt+KeyF',
   })
 })
+
+test('Draw Mode opens from the hint and optional paste access is requested only on click', async ({page}) => {
+  await page.goto('/tests/harness.html?settings')
+  const allow = page.getByRole('button', {name:'Allow access…'})
+  await expect(allow).toBeVisible()
+  const paste = page.getByRole('switch', {name:'Auto-paste'})
+  await paste.click()
+  await expect(allow).toBeHidden()
+  await paste.click()
+  await expect(allow).toBeVisible()
+  expect(await page.evaluate(() => window.testApp.commands)).not.toContain('request_paste_access')
+  await allow.click()
+  await page.getByRole('button', {name:'Draw Mode'}).click()
+  await expect.poll(() => page.evaluate(() => window.testApp.commands.slice(-2)))
+    .toEqual(['request_paste_access','draw_now'])
+})

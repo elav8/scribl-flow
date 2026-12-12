@@ -167,7 +167,7 @@ export async function overlay(root: HTMLElement) {
     paper.resize(width, height)
     s.crop = new Crop(width, height, paper.scale, [])
     sheet = s
-    paper.enabled = true
+    paper.arm()
     tools.hidden = !s.draw
     setPen()
     choose(s.blank)

@@ -106,6 +106,24 @@ test('screen and blank switch reversibly while preserving marks and crop context
   expect(counts.white).toBeGreaterThan(9000)
 })
 
+test('a drag that began just before activation draws from the first observed point', async ({ page }) => {
+  await page.goto('/tests/harness.html?overlay')
+  await page.waitForFunction(() => window.testApp?.ready)
+  await page.mouse.move(60, 155)
+  await page.mouse.down()
+  await page.evaluate(async () => {
+    const api = window.testApp
+    api.rejectCapture = true
+    await api.gesture({action:'start', id:1, mac:true, draw:false, width:innerWidth,
+      height:innerHeight, scale:1, blank:true, prefs:api.state.prefs})
+  })
+  await page.mouse.move(200, 155)
+  await page.mouse.move(360, 155, { steps: 8 })
+  await finish(page)
+  await page.mouse.up()
+  expect((await inspect(page)).w).toBe(212)
+})
+
 test('release before the screen arrives still uses the same contextual frame', async ({ page }) => {
   await setup(page, { draw: false, delay: 350, objects: [[90,120,280,300]] })
   await page.mouse.click(170, 221)

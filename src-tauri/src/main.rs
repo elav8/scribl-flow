@@ -69,9 +69,15 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || show_settings(&handle));
+            let _ = app.run_on_main_thread(move || {
+                if args.iter().skip(1).any(|s| s == "--draw") {
+                    start_drawing(&handle);
+                } else {
+                    show_settings(&handle);
+                }
+            });
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(
@@ -94,6 +100,9 @@ fn main() {
             recording,
             hide_settings,
             overlay_ready,
+            draw_now,
+            #[cfg(target_os = "macos")]
+            request_paste_access,
             present,
             snapshot,
             cancel_session,

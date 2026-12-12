@@ -17,8 +17,20 @@ use tauri_plugin_global_shortcut::{Modifiers, Shortcut, ShortcutState};
 
 type Cmd<T = ()> = Result<T, &'static str>;
 
+// Local opt-in timings only. Never log screen pixels, window names or text.
+fn timing(label: &str, start: Instant) {
+    if std::env::var_os("SCRIBL_TIMINGS").is_some() {
+        eprintln!(
+            "scribl-flow {label} {:.2} ms",
+            start.elapsed().as_secs_f64() * 1_000.0
+        );
+    }
+}
+
 struct Sheet {
     id: Id,
+    started: Instant,
+    finishing: Option<Instant>,
     origin: Origin,
     draft: Option<Draft>,
     screen: Display,
@@ -33,6 +45,7 @@ pub struct Runtime {
     sheet: Option<Sheet>,
     recording: bool,
     ready: bool,
+    pending_draw: bool,
     press_epoch: u64,
 }
 
@@ -66,7 +79,9 @@ pub fn initialize(app: &AppHandle) {
     let config = Config::load(app);
     let unbound = config.bound.is_none();
     lock(app).config = config;
-    if unbound {
+    if std::env::args_os().skip(1).any(|s| s == "--draw") {
+        start_drawing(app);
+    } else if unbound {
         show_settings(app);
     }
 }
@@ -131,7 +146,29 @@ pub fn configure(app: AppHandle, window: WebviewWindow, patch: Patch) -> Cmd<Set
 #[tauri::command]
 pub fn overlay_ready(app: AppHandle, window: WebviewWindow) -> Cmd {
     from(&window, "overlay")?;
-    lock(&app).ready = true;
+    let pending = {
+        let mut state = lock(&app);
+        state.ready = true;
+        std::mem::take(&mut state.pending_draw)
+    };
+    if pending {
+        main_thread(&app, start_drawing);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn draw_now(app: AppHandle, window: WebviewWindow) -> Cmd {
+    from(&window, "settings")?;
+    main_thread(&app, start_drawing);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn request_paste_access(app: AppHandle, window: WebviewWindow) -> Cmd {
+    from(&window, "settings")?;
+    main_thread(&app, |_| platform::request_paste());
     Ok(())
 }
 
@@ -146,14 +183,18 @@ pub fn request_capture_access(app: AppHandle, window: WebviewWindow) -> Cmd {
 pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Response> {
     from(&window, "overlay")?;
 
-    let (pixels, screen) = {
+    let (pixels, screen, started) = {
         let mut state = lock(&app);
         let sheet = state
             .sheet
             .as_mut()
             .filter(|s| s.id == id)
             .ok_or("no frame")?;
-        (sheet.pixels.take().ok_or("consumed")?, sheet.screen)
+        (
+            sheet.pixels.take().ok_or("consumed")?,
+            sheet.screen,
+            sheet.started,
+        )
     };
     tauri::async_runtime::spawn_blocking(move || {
         let mut rgba = pixels
@@ -164,7 +205,9 @@ pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Resp
         }
         #[cfg(windows)]
         platform::captured_to_rgba(&mut rgba);
+        timing("capture", started);
         let objects = crate::crop::detect(screen.width, screen.height, &rgba);
+        timing("bounds ready", started);
         if lock_current(&app) != Some(id) {
             return Err("expired");
         }
@@ -194,13 +237,13 @@ fn frame(screen: Display) -> mpsc::Receiver<Frame> {
 }
 
 fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
+    let started = Instant::now();
     let screen = platform::display()?;
     let origin = platform::foreground();
     let prefs = lock(app).config.prefs.clone();
     let overlay = window(app, "overlay");
     let (sender, receiver) = mpsc::channel();
     let inspect = prefs.paste && platform::paste_access();
-    let started = Instant::now();
     if inspect {
         // Never block a shortcut indefinitely waiting for an accessibility provider.
         thread::spawn(move || {
@@ -222,6 +265,8 @@ fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
     // The view can request this frame only once.
     lock(app).sheet = Some(Sheet {
         id,
+        started,
+        finishing: None,
         origin,
         draft,
         screen,
@@ -245,7 +290,19 @@ pub fn present(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
         }
         if window.show().and_then(|_| window.set_focus()).is_err() {
             cancel(app, id, true);
+            return;
         }
+        // A successful focus request isn't proof the OS granted it. Never
+        // leave an overlay above a draft that still receives keyboard input.
+        let app = app.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            main_thread(&app, move |app| {
+                if lock_current(app) == Some(id) && !window.is_focused().unwrap_or(false) {
+                    cancel(app, id, false);
+                }
+            });
+        });
     });
     Ok(())
 }
@@ -254,6 +311,7 @@ pub fn start_drawing(app: &AppHandle) {
     let id = {
         let mut state = lock(app);
         if !state.ready {
+            state.pending_draw = true;
             return;
         }
         state.session.draw()
@@ -277,6 +335,9 @@ fn effect(app: &AppHandle, event: Option<Effect>) {
             let Some(attempt) = lock(app).session.export_attempt(id) else {
                 return;
             };
+            if let Some(sheet) = lock(app).sheet.as_mut().filter(|s| s.id == id) {
+                sheet.finishing = Some(Instant::now());
+            }
             emit(app, id, "finish");
             let app = app.clone();
             // A crashed or unresponsive renderer must never trap the desktop.
@@ -467,6 +528,9 @@ pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             return Err(error);
         }
     };
+    if let Some(start) = sheet.finishing {
+        timing("finish to clipboard", start);
+    }
     platform::restore(sheet.origin);
     let _ = window.hide();
     let binding = {
@@ -526,6 +590,9 @@ pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
                 };
                 match event {
                     WindowEvent::Focused(true) => {
+                        if !sheet.focused {
+                            timing("activation", sheet.started);
+                        }
                         sheet.focused = true;
                         return;
                     }

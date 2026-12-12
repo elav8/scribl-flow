@@ -176,6 +176,10 @@ int32_t sf_foreground(void) {
 }
 
 void sf_restore(int32_t pid) {
+    if (!NSThread.isMainThread) {
+        dispatch_sync(dispatch_get_main_queue(), ^{ sf_restore(pid); });
+        return;
+    }
     if (pid <= 0 || pid == getpid() || sf_foreground() != getpid()) return;
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app || app.terminated) return;
@@ -220,11 +224,44 @@ static bool focusedProcess(pid_t pid) {
     return AXUIElementGetPid((__bridge AXUIElementRef)front, &current) == kAXErrorSuccess && current == pid;
 }
 
+static bool frameOf(id object, CGRect *out) {
+    id position = attribute(object, kAXPositionAttribute);
+    id size = attribute(object, kAXSizeAttribute);
+    return position && size &&
+        CFGetTypeID((__bridge CFTypeRef)position) == AXValueGetTypeID() &&
+        CFGetTypeID((__bridge CFTypeRef)size) == AXValueGetTypeID() &&
+        AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &out->origin) &&
+        AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &out->size);
+}
+
+// Terminal emulators and code editors often report a tiny hidden textarea.
+// Avoid relying on editable state alone and never inspect the text itself.
+static bool visibleDraft(id field, id window) {
+    CGRect fieldRect, windowRect;
+    if (!frameOf(field, &fieldRect) || !frameOf(window, &windowRect)) return false;
+    CGRect visible = CGRectIntersection(fieldRect, windowRect);
+    if (CGRectIsNull(visible) || CGRectIsInfinite(visible) ||
+        visible.size.width < 16 || visible.size.height < 12) return false;
+    CGDirectDisplayID display;
+    uint32_t count = 0;
+    return CGGetDisplaysWithRect(visible, 1, &display, &count) == kCGErrorSuccess && count > 0;
+}
+
+static bool sameFocus(SFDraft *draft) {
+    id app = CFBridgingRelease(AXUIElementCreateApplication(draft.pid));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.025);
+    return [draft.window isEqual:attribute(app, kAXFocusedWindowAttribute)] &&
+        [draft.element isEqual:attribute(app, kAXFocusedUIElementAttribute)];
+}
+
 static SFDraft *focusedDraft(pid_t pid) {
     if (pid <= 0 || pid == getpid() || !AXIsProcessTrusted() || !focusedProcess(pid)) return nil;
     NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
     if (!bundle.length) return nil;
-    for (NSString *name in @[@"terminal", @"iterm", @"ghostty", @"wezterm", @"alacritty", @"kitty", @"warp-terminal"]) {
+    for (NSString *name in @[@"terminal", @"iterm", @"ghostty", @"wezterm", @"alacritty",
+                             @"kitty", @"dev.warp.", @"warp-terminal", @"hyperterm", @"com.microsoft.vscode",
+                             @"com.todesktop.230313mzl4w4u92", @"com.cursor.", @"com.jetbrains.", @"dev.zed.",
+                             @"com.apple.dt.xcode", @"com.sublimetext.", @"com.google.antigravity"]) {
         if ([bundle.lowercaseString containsString:name]) return nil;
     }
     id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
@@ -235,9 +272,11 @@ static SFDraft *focusedDraft(pid_t pid) {
     AXUIElementRef target = (__bridge AXUIElementRef)field;
     AXUIElementSetMessagingTimeout(target, 0.04);
     if (![attribute(field, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXTextAreaRole] ||
+        [attribute(field, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
         ![attribute(field, kAXFocusedAttribute) isEqual:@YES] ||
         ![attribute(field, kAXEnabledAttribute) isEqual:@YES] ||
-        ![attribute(field, kAXWindowAttribute) isEqual:window]) return nil;
+        ![attribute(field, kAXWindowAttribute) isEqual:window] ||
+        !visibleDraft(field, window)) return nil;
     Boolean writable = false;
     if (AXUIElementIsAttributeSettable(target, kAXValueAttribute, &writable) != kAXErrorSuccess ||
         !writable || !focusedProcess(pid)) return nil;
@@ -312,7 +351,7 @@ bool sf_paste(void *ptr, uint64_t sequence, const char *binding) {
             if (key == UINT16_MAX || CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, key)) return;
             CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
             CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
-            if (down && up && sf_foreground() == original.pid && sf_released(binding) &&
+            if (down && up && sameFocus(original) && sf_foreground() == original.pid && sf_released(binding) &&
                 NSPasteboard.generalPasteboard.changeCount == (NSInteger)sequence) {
                 CGEventSetFlags(down, kCGEventFlagMaskCommand);
                 CGEventSetFlags(up, kCGEventFlagMaskCommand);
