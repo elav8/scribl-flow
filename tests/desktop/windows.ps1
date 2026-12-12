@@ -293,6 +293,8 @@ try {
     $app = Start-Process -FilePath $exe -PassThru
     Wait-Desktop 'settings on restart' { (Get-ActiveProcess) -eq $app.Id } 12000
     Test-StartupSwitch $false
+    # Leave a real per-user entry for NSIS to remove during uninstall.
+    Test-StartupSwitch $true
   } catch {
     $startupFailure = $_.Exception.Message
     Write-Host "Startup check failed: $startupFailure"
@@ -466,5 +468,9 @@ try {
     $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
     if ($remove.ExitCode -ne 0) { throw 'Uninstall failed' }
     Wait-Desktop 'uninstalled' { -not (Test-Path $exe) }
+    $runKey = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
+    Wait-Desktop 'startup entry removed' {
+      $null -eq [Microsoft.Win32.Registry]::GetValue($runKey, 'scribl-flow', $null)
+    }
   } else { throw 'Missing uninstaller' }
 }
