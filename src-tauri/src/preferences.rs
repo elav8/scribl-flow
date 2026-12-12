@@ -143,6 +143,7 @@ impl Config {
         let bound = prefs
             .validate()
             .ok()
+            .filter(|_| !crate::platform::reserved(&prefs.shortcut))
             .filter(|k| app.global_shortcut().register(*k).is_ok());
         Self { prefs, bound }
     }
@@ -166,6 +167,9 @@ impl Config {
             .map_err(|_| SAVE)?
             .join("marker.json");
         let replace = rebind && self.bound != Some(key);
+        if replace && crate::platform::reserved(&prefs.shortcut) {
+            return Err(TAKEN);
+        }
         let startup = prefs.login != self.prefs.login;
         let shortcuts = app.global_shortcut();
         if replace {

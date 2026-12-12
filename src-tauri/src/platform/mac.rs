@@ -8,6 +8,7 @@ unsafe extern "C" {
     fn sf_preferences(handle: *mut c_void);
     fn sf_capture(display: Display, pixels: *mut u8) -> i32;
     fn sf_request_capture();
+    fn sf_reserved(binding: *const std::ffi::c_char) -> bool;
     fn sf_paste_access() -> bool;
     fn sf_request_paste();
     fn sf_foreground() -> i32;
@@ -55,6 +56,12 @@ pub fn capture(display: Display) -> Frame {
 pub fn request_capture() {
     unsafe { sf_request_capture() }
 }
+pub fn reserved(shortcut: &str) -> bool {
+    std::ffi::CString::new(shortcut)
+        .map(|s| unsafe { sf_reserved(s.as_ptr()) })
+        .unwrap_or(true)
+}
+
 pub fn paste_access() -> bool {
     unsafe { sf_paste_access() }
 }

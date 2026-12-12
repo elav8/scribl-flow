@@ -91,7 +91,9 @@ fn focused_hwnd(origin: Origin) -> Option<HWND> {
         GetGUIThreadInfo(thread, &mut info).ok()?;
         if info.hwndActive != root
             || info.hwndFocus.is_invalid()
-            || info.flags.0 != 0
+            || info.flags.0
+                & (GUI_INMENUMODE.0 | GUI_INMOVESIZE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0)
+                != 0
             || GetAncestor(info.hwndFocus, GA_ROOT) != root
             || !IsWindowEnabled(info.hwndFocus).as_bool()
             || !IsWindowVisible(info.hwndFocus).as_bool()

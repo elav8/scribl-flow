@@ -187,6 +187,10 @@ fn rgba_bgra(pixels: &mut [u8]) {
 }
 
 pub fn request_capture() {}
+// RegisterHotKey is the authority for available chords on Windows.
+pub fn reserved(_shortcut: &str) -> bool {
+    false
+}
 pub fn paste_access() -> bool {
     true
 }
