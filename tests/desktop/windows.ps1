@@ -33,6 +33,7 @@ public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int field);
   public static string DescribeDraft(IntPtr window) {
@@ -131,6 +132,58 @@ function Test-Crop([bool]$blank, [bool]$twoStrokes) {
   } finally {
     $bitmap.Dispose()
     $image.Dispose()
+  }
+}
+
+function Test-Interruption([string]$name, [uint32]$message, [int]$reason) {
+  [Windows.Forms.Clipboard]::SetText($name)
+  Send-ChordTap
+  Wait-Desktop "$name activation" { (Get-ActiveProcess) -eq $app.Id }
+  Draw-Line $cy $true
+  $overlay = [DesktopCheck]::GetForegroundWindow()
+  if ((Get-ActiveProcess) -ne $app.Id -or
+      -not [DesktopCheck]::PostMessage($overlay, $message, [IntPtr]$reason, [IntPtr]::Zero)) {
+    throw "No overlay for $name"
+  }
+  Wait-Desktop "$name cancellation" { (Get-ActiveProcess) -ne $app.Id }
+  if ([Windows.Forms.Clipboard]::GetText() -ne $name) { throw "$name unexpectedly copied" }
+  $form.Activate()
+  [void][DesktopCheck]::SetForegroundWindow($form.Handle)
+}
+
+function Test-WebDraft([string]$name, [string]$binary, [string[]]$arguments) {
+  $client = Start-Process -FilePath $binary -ArgumentList $arguments -PassThru
+  try {
+    Wait-Desktop "$name local draft" {
+      $client.Refresh()
+      $client.MainWindowTitle -like 'Ridge first-0-0-0*'
+    } 20000
+    [void][DesktopCheck]::SetForegroundWindow($client.MainWindowHandle)
+    Wait-Desktop "$name focus" { (Get-ActiveProcess) -eq $client.Id }
+    Pump-Desktop 500
+    foreach ($target in @('first','second')) {
+      [Windows.Forms.Clipboard]::SetText($target)
+      Send-ChordTap
+      Wait-Desktop "$name $target activation" { (Get-ActiveProcess) -eq $app.Id }
+      Pump-Desktop 220
+      Send-KeyTap 66
+      Pump-Desktop 100
+      Draw-Line $cy $true
+      Send-ChordTap
+      Wait-Desktop "$name $target restored" { (Get-ActiveProcess) -eq $client.Id }
+      Pump-Desktop 600
+      Test-Crop $true $false
+      $client.Refresh()
+      Write-Host "$name after $target $($client.MainWindowTitle)"
+      # The fixture switches drafts on the second restore. Neither a
+      # second paste nor any Return may reach it.
+      if ($client.MainWindowTitle -notlike "Ridge $target-1-1-0*") { throw "$name delivery mismatch" }
+    }
+  } finally {
+    if (-not $client.HasExited) {
+      [void]$client.CloseMainWindow()
+      if (-not $client.WaitForExit(3000)) { $client.Kill() }
+    }
   }
 }
 
@@ -268,7 +321,23 @@ try {
   if ($other.Pastes -ne 0 -or [Windows.Forms.Clipboard]::GetText() -ne 'newer clipboard') {
     throw 'Stale clipboard was delivered'
   }
+  # Deliver only to our own window. Neither test changes the actual display or power state.
+  Test-Interruption 'suspend' 0x0218 4
+  Test-Interruption 'display change' 0x007e 32
   Write-Host 'Native Windows drawing tests passed.'
+
+  $chrome = node -p "require('@playwright/test').chromium.executablePath()"
+  $page = [Uri]::new((Join-Path $PSScriptRoot 'draft.html')).AbsoluteUri
+  $profile = Join-Path $env:RUNNER_TEMP 'scribl-chromium'
+  $browsersFailed = @()
+  try {
+    Test-WebDraft 'Chromium' $chrome @('--no-first-run','--no-default-browser-check','--disable-background-networking',
+      '--force-renderer-accessibility=complete',('--user-data-dir="' + $profile + '"'),('--app=' + $page + '?native=1'))
+  } catch { Write-Host "Chromium $($_.Exception.Message)"; $browsersFailed += 'Chromium' }
+  try {
+    Test-WebDraft 'Electron' (Join-Path $env:RUNNER_TEMP 'electron\electron.exe') @(('"' + (Join-Path $PSScriptRoot 'electron.cjs') + '"'))
+  } catch { Write-Host "Electron $($_.Exception.Message)"; $browsersFailed += 'Electron' }
+  if ($browsersFailed.Count) { throw "Web draft failures on $($browsersFailed -join ', ')" }
 } finally {
   Set-Button $false
   Stop-Chord

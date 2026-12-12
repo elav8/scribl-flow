@@ -3,6 +3,7 @@
 export async function sampleInk(browser, url) {
   for (const scale of [1, 2]) {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: scale })
+    page.setDefaultTimeout(20000)
     await page.goto(url + '/tests/harness.html?overlay')
     await page.waitForFunction(() => window.testApp?.ready)
     const setup = await page.evaluate(async scale => {

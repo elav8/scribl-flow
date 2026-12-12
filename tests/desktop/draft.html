@@ -87,16 +87,36 @@
       }
     }
     drawBoard('#fffefa', '#18383b', true)
-    let count = 0
+    // A disposable Windows runner observes only the title of this test
+    // window, so an insertion must arrive through a real paste event.
+    const native = new URLSearchParams(location.search).has('native')
+    let count = 0, returns = 0, pastes = 0
+    function report() {
+      if (native) document.title = 'Ridge ' + [document.activeElement.id, count, pastes, returns].join('-')
+    }
+    if (native) {
+      let change = false
+      window.addEventListener('blur', () => { change = count === 1 })
+      window.addEventListener('focus', () => {
+        if (change) document.getElementById('second').focus()
+        report()
+      })
+      document.addEventListener('focusin', report)
+      document.getElementById('first').focus()
+      report()
+    }
     const status = document.getElementById('status')
     document.addEventListener('paste', event => {
       event.preventDefault()
+      pastes++
+      report()
       const file = [...event.clipboardData.files].find(f => f.type === 'image/png')
       if (!file || !event.target.matches('[role=textbox]')) return
       const img = new Image()
       img.onload = () => {
         status.textContent = 'Image ' + (++count) + ' · ' + img.naturalWidth + ' × ' + img.naturalHeight + ' px · ' + event.target.id
         URL.revokeObjectURL(img.src)
+        report()
       }
       img.alt = 'Pasted sketch'
       img.src = URL.createObjectURL(file)
@@ -105,6 +125,8 @@
     document.addEventListener('keydown', event => {
       if (event.key !== 'Enter') return
       event.preventDefault()
+      returns++
+      report()
       status.textContent = 'Unexpected Enter'
     })
   </script>

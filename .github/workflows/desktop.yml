@@ -69,6 +69,7 @@ jobs:
       - run: pnpm exec playwright install chromium
       - run: pnpm test
       - name: Measure local crops and rendering
+        timeout-minutes: 5
         run: pnpm bench
       - name: Native checks
         working-directory: src-tauri
@@ -84,6 +85,16 @@ jobs:
         with:
           path: *rust-paths
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Prepare a disposable Electron test host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'electron.zip'
+          Invoke-WebRequest 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82') {
+            throw 'Electron package integrity check failed'
+          }
+          Expand-Archive $archive (Join-Path $env:RUNNER_TEMP 'electron')
       - name: Install and exercise Windows desktop
         if: runner.os == 'Windows'
         shell: powershell

@@ -17,6 +17,7 @@ export async function render(run) {
     const url = 'http://127.0.0.1:' + server.httpServer.address().port
     browser = await chromium.launch()
     async function scene(page, format, gridOnly = false) {
+      page.setDefaultTimeout(20000)
       await page.goto(url + '/tests/desktop/draft.html')
       const dark = format === 'dark'
       await page.evaluate(([dark, lines]) => {
@@ -26,7 +27,7 @@ export async function render(run) {
       const box = await grid.boundingBox()
       const shot = await (gridOnly ? grid : page).screenshot()
       const width = shot.readUInt32BE(16), height = shot.readUInt32BE(20)
-      const decoded = await page.evaluate(async ({ img, box, dark, gridOnly }) => {
+      const decoded = await page.evaluateHandle(async ({ img, box, dark, gridOnly }) => {
         const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(img)], { type: 'image/png' }))
         const w = bitmap.width, h = bitmap.height
         const canvas = document.createElement('canvas')
@@ -55,15 +56,26 @@ export async function render(run) {
           }
         }
         const bytes = new Uint8Array(pixels.buffer)
-        return { marks, pixels: bytes.toBase64() }
+        return { marks, bytes }
       }, { img: shot.toString('base64'), box, dark, gridOnly })
-      if (decoded.marks.some(([l,t,r,b]) => l >= r || t >= b)) throw Error('Fixture did not render six marks')
-      const header = Buffer.alloc(8)
-      header.writeUInt32LE(width)
-      header.writeUInt32LE(height, 4)
-      const input = Buffer.concat([header, Buffer.from(decoded.pixels, 'base64')])
-      const detection = JSON.parse(execFileSync(binary, [], { input, encoding: 'utf8' }))
-      return { ...detection, marks: decoded.marks, width, height, shot }
+      // A single base64 response for a 4K display can stall constrained runners.
+      // Keep the transfer bounded without downsampling or changing any pixels.
+      const marks = await decoded.evaluate(frame => frame.marks)
+      if (marks.some(([l,t,r,b]) => l >= r || t >= b)) throw Error('Fixture did not render six marks')
+      const length = width * height * 4
+      const input = Buffer.alloc(8 + length)
+      input.writeUInt32LE(width)
+      input.writeUInt32LE(height, 4)
+      const chunk = 1024 * 1024
+      for (let offset = 0; offset < length; offset += chunk) {
+        const encoded = await decoded.evaluate(({bytes}, [a,b]) => bytes.subarray(a,b).toBase64(),
+          [offset, offset + chunk])
+        const written = input.write(encoded, 8 + offset, 'base64')
+        if (written !== Math.min(chunk, length - offset)) throw Error('Incomplete frame')
+      }
+      await decoded.dispose()
+      const detection = JSON.parse(execFileSync(binary, [], { input, encoding: 'utf8', timeout: 15000 }))
+      return { ...detection, marks, width, height, shot }
     }
     await run({ browser, url, scene })
   } finally {
