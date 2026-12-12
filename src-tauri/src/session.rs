@@ -97,6 +97,16 @@ impl Session {
         true
     }
 
+    pub fn latest_completed(&self, id: Id) -> bool {
+        self.phase == Phase::Idle && self.serial == id
+    }
+
+    pub fn retry(&mut self, id: Id) {
+        if self.serial == id && self.phase == Phase::Delivering {
+            self.phase = Phase::Drawing;
+        }
+    }
+
     pub fn complete(&mut self, id: Id) -> bool {
         if self.serial != id || self.phase != Phase::Delivering {
             return false;

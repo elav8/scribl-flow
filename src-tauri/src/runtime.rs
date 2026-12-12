@@ -1,0 +1,493 @@
+use crate::{
+    platform::{self, Display, Draft, Frame, Origin},
+    preferences::{Config, Patch, Settings},
+    session::{Effect, Id, Session},
+};
+use serde_json::json;
+use std::{
+    sync::{mpsc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{
+    ipc::{InvokeBody, Request, Response},
+    AppHandle, Emitter, Manager, WebviewWindow,
+};
+use tauri_plugin_global_shortcut::{Modifiers, Shortcut, ShortcutState};
+
+type Cmd<T = ()> = Result<T, &'static str>;
+
+struct Sheet {
+    id: Id,
+    origin: Origin,
+    draft: Option<Draft>,
+    screen: Display,
+    pixels: Option<mpsc::Receiver<Frame>>,
+    focused: bool,
+}
+
+#[derive(Default)]
+pub struct Runtime {
+    config: Config,
+    session: Session,
+    sheet: Option<Sheet>,
+    recording: bool,
+    ready: bool,
+    press_epoch: u64,
+}
+
+pub type Shared = Mutex<Runtime>;
+
+fn lock(app: &AppHandle) -> MutexGuard<'_, Runtime> {
+    app.state::<Shared>().inner().lock().expect("session lock")
+}
+
+fn main_thread(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || action(&handle));
+}
+
+fn window(app: &AppHandle, label: &str) -> WebviewWindow {
+    app.get_webview_window(label)
+        .expect("configured desktop window")
+}
+
+fn from(view: &WebviewWindow, expected: &str) -> Cmd {
+    (view.label() == expected)
+        .then_some(())
+        .ok_or("wrong window")
+}
+
+fn emit(app: &AppHandle, id: Id, action: &str) {
+    let _ = app.emit_to("overlay", "gesture", json!({ "id":id, "action":action }));
+}
+
+pub fn initialize(app: &AppHandle) {
+    let config = Config::load(app);
+    let unbound = config.bound.is_none();
+    lock(app).config = config;
+    if unbound {
+        show_settings(app);
+    }
+}
+
+pub fn show_settings(app: &AppHandle) {
+    if let Some(id) = lock_current(app) {
+        cancel(app, id, false);
+    }
+    let prefs = window(app, "settings");
+    let _ = prefs.emit_to("settings", "settings-changed", lock(app).config.snapshot());
+    platform::preferences(&prefs);
+    let _ = prefs.show();
+    let _ = prefs.set_focus();
+}
+
+fn lock_current(app: &AppHandle) -> Option<Id> {
+    lock(app).session.current()
+}
+
+pub fn close_settings(app: &AppHandle) {
+    lock(app).recording = false;
+    let _ = window(app, "settings").hide();
+}
+
+#[tauri::command]
+pub fn hide_settings(app: AppHandle, window: WebviewWindow) -> Cmd {
+    from(&window, "settings")?;
+    close_settings(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle, window: WebviewWindow) -> Cmd<Settings> {
+    from(&window, "settings")?;
+    Ok(lock(&app).config.snapshot())
+}
+
+#[tauri::command]
+pub fn recording(app: AppHandle, window: WebviewWindow, enabled: bool) -> Cmd {
+    from(&window, "settings")?;
+    lock(&app).recording = enabled && window.is_focused().unwrap_or(false);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn configure(app: AppHandle, window: WebviewWindow, patch: Patch) -> Cmd<Settings> {
+    let mut state = lock(&app);
+    if window.label() != "settings"
+        && !(window.label() == "overlay" && state.session.drawing() && patch.marker_only())
+    {
+        return Err("invalid preferences");
+    }
+    state.config.change(&app, patch)
+}
+
+#[tauri::command]
+pub fn overlay_ready(app: AppHandle, window: WebviewWindow) -> Cmd {
+    from(&window, "overlay")?;
+    lock(&app).ready = true;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn request_capture_access(app: AppHandle, window: WebviewWindow) -> Cmd {
+    from(&window, "overlay")?;
+    main_thread(&app, |_| platform::request_capture());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn snapshot(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd<Response> {
+    from(&window, "overlay")?;
+
+    let (pixels, screen) = {
+        let mut state = lock(&app);
+        let sheet = state
+            .sheet
+            .as_mut()
+            .filter(|s| s.id == id)
+            .ok_or("no frame")?;
+        (sheet.pixels.take().ok_or("consumed")?, sheet.screen)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let rgba = pixels
+            .recv_timeout(Duration::from_secs(4))
+            .map_err(|_| "frame expired")??;
+        if lock_current(&app) != Some(id) {
+            return Err("expired");
+        }
+        let objects = crate::crop::detect(screen.width, screen.height, &rgba);
+        if lock_current(&app) != Some(id) {
+            return Err("expired");
+        }
+        let _ = app.emit_to(
+            "overlay",
+            "gesture",
+            json!({"action":"objects", "id":id, "bounds":objects}),
+        );
+        Ok(Response::new(rgba))
+    })
+    .await
+    .map_err(|_| "capture failed")?
+}
+
+fn frame(screen: Display) -> mpsc::Receiver<Frame> {
+    let (sender, receiver) = mpsc::channel();
+    // Windows must finish the blit before we show the ink. ScreenCaptureKit
+    // filters out our entire process, so it can take its snapshot concurrently.
+    #[cfg(windows)]
+    let _ = sender.send(platform::capture(screen));
+    #[cfg(target_os = "macos")]
+    thread::spawn(move || {
+        let _ = sender.send(platform::capture(screen));
+    });
+    receiver
+}
+
+fn begin(app: &AppHandle, id: Id, draw: bool) -> Cmd {
+    let screen = platform::display()?;
+    let origin = platform::foreground();
+    let prefs = lock(app).config.prefs.clone();
+    let overlay = window(app, "overlay");
+    let (sender, receiver) = mpsc::channel();
+    let inspect = prefs.paste && platform::paste_access();
+    if inspect {
+        // Never block a shortcut indefinitely waiting for an accessibility provider.
+        thread::spawn(move || {
+            let _ = sender.send(platform::draft(origin));
+        });
+    }
+    close_settings(app);
+    platform::position(&overlay, screen)?;
+    let draft = if inspect {
+        receiver
+            .recv_timeout(Duration::from_millis(30))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    // Reserve a generation before any capture can finish. Snapshot requests
+    // consume their receiver once and cannot access frames from other sessions.
+    let pixels = frame(screen);
+    lock(app).sheet = Some(Sheet {
+        id,
+        origin,
+        draft,
+        screen,
+        pixels: Some(pixels),
+        focused: false,
+    });
+    app.emit_to("overlay", "gesture", json!({
+        "action":"start", "id":id, "width":screen.width, "height":screen.height, "scale":screen.scale,
+        "draw":draw, "prefs":prefs, "mac":cfg!(target_os="macos"), "blank":false
+    })).map_err(|_| "renderer unavailable")?;
+    overlay.show().map_err(|_| "window unavailable")?;
+    overlay
+        .set_focus()
+        .map_err(|_| "cannot focus drawing window")?;
+    Ok(())
+}
+
+pub fn start_drawing(app: &AppHandle) {
+    let id = {
+        let mut state = lock(app);
+        if !state.ready {
+            return;
+        }
+        state.session.draw()
+    };
+    if let Some(id) = id {
+        if begin(app, id, true).is_err() {
+            cancel(app, id, true);
+        }
+    }
+}
+
+fn effect(app: &AppHandle, event: Option<Effect>) {
+    match event {
+        Some(Effect::Start(id)) => {
+            if begin(app, id, false).is_err() {
+                cancel(app, id, true);
+            }
+        }
+        Some(Effect::Draw(id)) => emit(app, id, "draw"),
+        Some(Effect::Finish(id)) => {
+            emit(app, id, "finish");
+            let app = app.clone();
+            // A crashed or unresponsive renderer must never trap the desktop.
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(6));
+                main_thread(&app, move |app| {
+                    if lock(app).session.finishing(id) {
+                        cancel(app, id, true);
+                    }
+                });
+            });
+        }
+        None => {}
+    }
+}
+
+fn modifier_mask(key: Shortcut) -> u32 {
+    [
+        Modifiers::CONTROL,
+        Modifiers::SHIFT,
+        Modifiers::ALT,
+        Modifiers::SUPER,
+    ]
+    .iter()
+    .enumerate()
+    .fold(0, |mask, (i, flag)| {
+        mask | (u32::from(key.mods.contains(*flag)) << i)
+    })
+}
+
+fn watch_chord(app: &AppHandle, epoch: u64, key: Shortcut) {
+    let mask = modifier_mask(key);
+    let app = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(12));
+        if lock(&app).press_epoch != epoch {
+            return;
+        }
+        if platform::modifiers() & mask != mask {
+            let now = Instant::now();
+            main_thread(&app, move |app| release(app, epoch, now));
+            return;
+        }
+    });
+}
+
+fn release(app: &AppHandle, epoch: u64, at: Instant) {
+    let next = {
+        let mut state = lock(app);
+        if epoch != state.press_epoch {
+            return;
+        }
+        state.press_epoch = state.press_epoch.wrapping_add(1);
+        state.session.release(at)
+    };
+    effect(app, next);
+}
+
+pub fn shortcut(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
+    let key = *key;
+    let now = Instant::now();
+    main_thread(app, move |app| {
+        let mut state = lock(app);
+        if state.config.bound != Some(key) || !state.ready {
+            return;
+        }
+        if event == ShortcutState::Released {
+            let epoch = state.press_epoch;
+            drop(state);
+            release(app, epoch, now);
+            return;
+        }
+        if state.recording {
+            state.recording = false;
+            drop(state);
+            let _ = app.emit_to("settings", "same-shortcut", ());
+            return;
+        }
+        let next = state.session.press(now);
+        if next.is_none() {
+            return;
+        }
+        state.press_epoch = state.press_epoch.wrapping_add(1);
+        let epoch = state.press_epoch;
+        drop(state);
+        watch_chord(app, epoch, key);
+        effect(app, next);
+    });
+}
+
+fn cancel(app: &AppHandle, id: Id, restore: bool) {
+    let sheet = {
+        let mut state = lock(app);
+        if !state.session.cancel(id) {
+            return;
+        }
+        state.sheet.take()
+    };
+    emit(app, id, "cancel");
+    let _ = window(app, "overlay").hide();
+    if restore {
+        if let Some(s) = sheet {
+            platform::restore(s.origin);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_session(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
+    from(&window, "overlay")?;
+    main_thread(&app, move |app| cancel(app, id, true));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn request_finish(app: AppHandle, window: WebviewWindow, id: Id) -> Cmd {
+    from(&window, "overlay")?;
+    let event = lock(&app).session.finish(id);
+    effect(&app, event);
+    Ok(())
+}
+
+fn image_size(bytes: &[u8], screen: Display) -> bool {
+    if bytes.len() < 33
+        || bytes.len() > 208 * 1024 * 1024
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || &bytes[12..16] != b"IHDR"
+    {
+        return false;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    width > 0 && height > 0 && width <= screen.width && height <= screen.height
+}
+
+#[tauri::command]
+pub fn complete(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> Cmd {
+    from(&window, "overlay")?;
+    let id: Id = request
+        .headers()
+        .get("x-scribl-session")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.parse().ok())
+        .ok_or("missing drawing")?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("missing PNG");
+    };
+    let sheet = {
+        let mut state = lock(&app);
+        let sheet = state
+            .sheet
+            .as_ref()
+            .filter(|s| s.id == id)
+            .ok_or("stale drawing")?;
+        if !image_size(bytes, sheet.screen) || !state.session.claim(id) {
+            return Err("invalid drawing");
+        }
+        state.sheet.take().expect("active sheet")
+    };
+    let sequence = match platform::copy_png(bytes, &window) {
+        Ok(sequence) => sequence,
+        Err(error) => {
+            let mut state = lock(&app);
+            state.session.retry(id);
+            state.sheet = Some(sheet);
+            return Err(error);
+        }
+    };
+    let _ = window.hide();
+    platform::restore(sheet.origin);
+    lock(&app).session.complete(id);
+    if let Some(draft) = sheet.draft {
+        // Hold modifiers can outlive the trigger key. Wait briefly for their
+        // release and for focus to return. Never replay paste after a new sketch.
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(280);
+            loop {
+                thread::sleep(Duration::from_millis(12));
+                if Instant::now() >= deadline || !lock(&app).session.latest_completed(id) {
+                    break;
+                }
+                if platform::modifiers() != 0 {
+                    continue;
+                }
+                if platform::foreground() == sheet.origin {
+                    platform::paste(&draft, sequence);
+                    break;
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
+    use tauri::WindowEvent;
+    match (label, event) {
+        ("settings", WindowEvent::Focused(false)) => close_settings(app),
+        ("settings", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            close_settings(app);
+        }
+        ("overlay", _) => {
+            let id = {
+                let mut state = lock(app);
+                let Some(sheet) = state.sheet.as_mut() else {
+                    return;
+                };
+                match event {
+                    WindowEvent::Focused(true) => {
+                        sheet.focused = true;
+                        return;
+                    }
+                    WindowEvent::Focused(false) if sheet.focused => sheet.id,
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        sheet.id
+                    }
+                    WindowEvent::ScaleFactorChanged { scale_factor, .. }
+                        if sheet.focused && (scale_factor - sheet.screen.scale).abs() > 0.01 =>
+                    {
+                        sheet.id
+                    }
+                    WindowEvent::Resized(size)
+                        if sheet.focused
+                            && (size.width.abs_diff(sheet.screen.width) > 1
+                                || size.height.abs_diff(sheet.screen.height) > 1) =>
+                    {
+                        sheet.id
+                    }
+                    _ => return,
+                }
+            };
+            cancel(app, id, false);
+        }
+        _ => {}
+    }
+}
