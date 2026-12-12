@@ -2,6 +2,7 @@
 # Install and launch only the new public build, on a disposable hosted runner.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]
+bash tests/desktop/mac-checks.sh
 root="$(mktemp -d)"
 mounted="$root/volume"
 mkdir "$mounted" "$root/Applications"

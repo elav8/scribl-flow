@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 const COLORS: [&str; 8] = [
     "#ed432d", "#fc8928", "#ffd627", "#19b267", "#207aff", "#9954ea", "#101114", "#ffffff",
@@ -79,7 +79,18 @@ impl Preferences {
         if !letter && !digit && key != "Space" {
             return Err(INVALID);
         }
-        self.shortcut.parse().map_err(|_| INVALID)
+        let binding = self.shortcut.parse().map_err(|_| INVALID)?;
+        // The user needs the system paste shortcut for clipboard-only targets.
+        // Intercepting it globally could also turn our own paste into a new sketch.
+        let modifier = if cfg!(target_os = "macos") {
+            Modifiers::SUPER
+        } else {
+            Modifiers::CONTROL
+        };
+        if binding == Shortcut::new(Some(modifier), Code::KeyV) {
+            return Err("Keep the system paste shortcut available.");
+        }
+        Ok(binding)
     }
 
     fn patch(&self, p: Patch) -> Self {
@@ -231,6 +242,22 @@ mod tests {
         assert_eq!(Preferences::read(&path), prefs);
         fs::remove_file(&path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn system_paste_cannot_become_the_global_drawing_shortcut() {
+        let modifier = if cfg!(target_os = "macos") {
+            "Super"
+        } else {
+            "Control"
+        };
+        let mut prefs = Preferences {
+            shortcut: format!("{modifier}+KeyV"),
+            ..Preferences::default()
+        };
+        assert!(prefs.validate().is_err());
+        prefs.shortcut = format!("{modifier}+Shift+KeyV");
+        assert!(prefs.validate().is_ok());
     }
 
     #[test]

@@ -25,16 +25,15 @@ static uint32_t screenID(NSScreen *screen) {
     return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 }
 
-static NSScreen *pointerScreen(void) {
-    NSPoint cursor = NSEvent.mouseLocation;
+static NSScreen *screenAt(NSPoint cursor) {
     for (NSScreen *s in NSScreen.screens) {
         if (NSPointInRect(cursor, s.frame)) return s;
     }
     return NSScreen.mainScreen;
 }
 
-bool sf_display(SFDisplay *out) {
-    NSScreen *screen = pointerScreen();
+static bool displayAt(NSPoint cursor, SFDisplay *out) {
+    NSScreen *screen = screenAt(cursor);
     if (!screen) return false;
     NSRect frame = screen.frame;
     double scale = screen.backingScaleFactor;
@@ -43,6 +42,10 @@ bool sf_display(SFDisplay *out) {
         llround(frame.origin.x), llround(frame.origin.y), scale
     };
     return true;
+}
+
+bool sf_display(SFDisplay *out) {
+    return displayAt(NSEvent.mouseLocation, out);
 }
 
 bool sf_position(void *handle, SFDisplay display) {
@@ -62,7 +65,7 @@ bool sf_position(void *handle, SFDisplay display) {
 
 void sf_preferences(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
-    NSScreen *screen = pointerScreen();
+    NSScreen *screen = screenAt(NSEvent.mouseLocation);
     NSRect area = screen.visibleFrame;
     NSRect frame = window.frame;
     NSPoint pointer = NSEvent.mouseLocation;
@@ -199,16 +202,21 @@ void sf_restore(int32_t pid) {
     [app activateWithOptions:0];
 }
 
-uint64_t sf_copy_png(const uint8_t *bytes, size_t size) {
+static uint64_t copyPNG(NSPasteboard *board, const uint8_t *bytes, size_t size) {
     @autoreleasepool {
         NSPasteboardItem *item = [NSPasteboardItem new];
         NSData *data = [NSData dataWithBytes:bytes length:size];
         if (![item setData:data forType:NSPasteboardTypePNG]) return 0;
-        NSPasteboard *board = NSPasteboard.generalPasteboard;
-        [board clearContents];
+        // clearContents returns the generation we own. A later changeCount
+        // can already belong to another app and must never authorize a paste.
+        NSInteger generation = [board clearContents];
         if (![board writeObjects:@[item]]) return 0;
-        return (uint64_t)board.changeCount;
+        return (uint64_t)generation;
     }
+}
+
+uint64_t sf_copy_png(const uint8_t *bytes, size_t size) {
+    @autoreleasepool { return copyPNG(NSPasteboard.generalPasteboard, bytes, size); }
 }
 
 // Keep opaque references to the same draft and window. Never request AXValue,
