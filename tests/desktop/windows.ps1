@@ -9,6 +9,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient
 Add-Type -ReferencedAssemblies 'System.Windows.Forms','System.Drawing' -TypeDefinition @'
 using System;
 using System.Windows.Forms;
@@ -36,16 +39,6 @@ public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect r);
-  public static void PointAtStartup(IntPtr hwnd) {
-    Rect r;
-    if (!GetWindowRect(hwnd, out r) || r.right-r.left < 350 || r.bottom-r.top < 410)
-      throw new InvalidOperationException("Expected a visible settings window");
-    // Center of the start-at-login label in the 360 x 418 pt popover.
-    if (!SetCursorPos((r.left + r.right)/2, r.top + (r.bottom-r.top)*363/418))
-      throw new InvalidOperationException("Cannot position test pointer");
-  }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int field);
@@ -148,9 +141,34 @@ function Test-Crop([bool]$blank, [bool]$twoStrokes) {
   }
 }
 
-function Test-StartupSwitch([bool]$enabled) {
+function Find-StartupSwitch {
   if ((Get-ActiveProcess) -ne $app.Id) { throw 'Lost the preferences window' }
-  [DesktopCheck]::PointAtStartup([DesktopCheck]::GetForegroundWindow())
+  $root = [Windows.Automation.AutomationElement]::FromHandle([DesktopCheck]::GetForegroundWindow())
+  $named = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::NameProperty, 'Start with Windows')
+  $controls = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $named)
+  foreach ($control in $controls) {
+    $toggle = $null
+    if ($control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+      $box = $control.Current.BoundingRectangle
+      if ($box.Width -le 0 -or $box.Height -le 0) { continue }
+      return @{
+        Checked = $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
+        X = [int]($box.X + $box.Width/2)
+        Y = [int]($box.Y + $box.Height/2)
+      }
+    }
+  }
+}
+
+function Test-StartupSwitch([bool]$enabled) {
+  # The window can acquire foreground before WebView2 paints preferences.
+  # Locate the actual control and verify its restored state before clicking.
+  Wait-Desktop 'settings switch ready' { $null -ne (Find-StartupSwitch) } 15000
+  $switch = Find-StartupSwitch
+  Write-Host "Startup switch before click checked=$($switch.Checked), point $($switch.X) x $($switch.Y)"
+  if ($switch.Checked -eq $enabled) { throw 'Incorrect restored startup switch state' }
+  Move-Pointer $switch.X $switch.Y
   Pump-Desktop 80
   Set-Button $true
   Pump-Desktop 40
@@ -259,6 +277,7 @@ $log = Join-Path $env:RUNNER_TEMP 'scribl-diagnostics.txt'
 $env:SCRIBL_TIMINGS = '1'
 try {
   Write-Host "Native STA $([Threading.Thread]::CurrentThread.ApartmentState)"
+  $startupFailure = $null
   # A busy default must surface the settings window and leave the owner's binding intact.
   if (-not [DesktopCheck]::RegisterHotKey($form.Handle, 8080, 6, 32)) {
     throw 'Could not reserve the default chord for the collision test'
@@ -267,16 +286,18 @@ try {
     $app = Start-Process -FilePath $exe -PassThru
     Wait-Desktop 'settings on busy shortcut' { (Get-ActiveProcess) -eq $app.Id } 12000
     if ($app.HasExited) { throw 'Shortcut conflict killed the app' }
-    Pump-Desktop 1200
     Test-StartupSwitch $true
     $app.Kill()
     $app.WaitForExit()
+    Move-Pointer $cx $cy
     $app = Start-Process -FilePath $exe -PassThru
     Wait-Desktop 'settings on restart' { (Get-ActiveProcess) -eq $app.Id } 12000
-    Pump-Desktop 1200
     Test-StartupSwitch $false
-    Move-Pointer $cx $cy
+  } catch {
+    $startupFailure = $_.Exception.Message
+    Write-Host "Startup check failed: $startupFailure"
   } finally {
+    Move-Pointer $cx $cy
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
     if (-not [DesktopCheck]::UnregisterHotKey($form.Handle, 8080)) { throw 'Original binding was lost' }
   }
@@ -432,6 +453,7 @@ try {
     Test-WebDraft 'Electron' (Join-Path $env:RUNNER_TEMP 'electron\electron.exe') @(('"' + (Join-Path $PSScriptRoot 'electron.cjs') + '"'))
   } catch { Write-Host "Electron $($_.Exception.Message)"; $browsersFailed += 'Electron' }
   if ($browsersFailed.Count) { throw "Web draft failures on $($browsersFailed -join ', ')" }
+  if ($null -ne $startupFailure) { throw "Startup check failed: $startupFailure" }
 } finally {
   Set-Button $false
   Stop-Chord
