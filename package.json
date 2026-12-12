@@ -16,7 +16,8 @@
     "tauri": "tauri",
     "test": "playwright test",
     "bench": "node tests/bench/run.mjs",
-    "icons": "node scripts/icons.mjs"
+    "icons": "node scripts/icons.mjs",
+    "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0"
