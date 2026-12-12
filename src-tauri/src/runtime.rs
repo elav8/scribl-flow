@@ -145,7 +145,8 @@ pub fn show_settings(app: &AppHandle) {
         cancel(app, id, false);
     }
     let prefs = window(app, "settings");
-    let _ = prefs.emit_to("settings", "settings-changed", lock(app).config.snapshot());
+    let settings = lock(app).config.current_settings(app);
+    let _ = prefs.emit_to("settings", "settings-changed", settings);
     platform::preferences(&prefs);
     let _ = prefs.show();
     let _ = prefs.set_focus();
@@ -170,7 +171,7 @@ pub fn hide_settings(app: AppHandle, window: WebviewWindow) -> Cmd {
 #[tauri::command]
 pub fn get_settings(app: AppHandle, window: WebviewWindow) -> Cmd<Settings> {
     from(&window, "settings")?;
-    Ok(lock(&app).config.snapshot())
+    Ok(lock(&app).config.current_settings(&app))
 }
 
 #[tauri::command]

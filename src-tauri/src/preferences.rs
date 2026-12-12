@@ -173,22 +173,31 @@ fn login(app: &AppHandle, enabled: bool) -> Result<(), &'static str> {
         .create(RUN)
         .map_err(|_| STARTUP)?;
     if !enabled {
-        return key.remove_value(APP).map_err(|_| STARTUP);
+        use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        return match key.remove_value(APP) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+            Err(_) => Err(STARTUP),
+        };
     }
     let exe = std::env::current_exe().map_err(|_| STARTUP)?;
     let command = format!("\"{}\"", exe.to_str().ok_or(STARTUP)?);
     let previous = key.get_string(APP).ok();
     key.set_string(APP, command).map_err(|_| STARTUP)?;
-    if !login_enabled(app) {
-        // Let the OS keep an external Startup apps decision.
-        if let Some(previous) = previous {
-            let _ = key.set_string(APP, previous);
-        } else {
-            let _ = key.remove_value(APP);
+    match app.autolaunch().is_enabled() {
+        Ok(true) => Ok(()),
+        // Keep the requested registration visible in Startup apps. Never
+        // override a separate decision made there or in Task Manager.
+        Ok(false) => Err("Enable scribl-flow in Windows Startup apps."),
+        Err(_) => {
+            if let Some(previous) = previous {
+                let _ = key.set_string(APP, previous);
+            } else {
+                let _ = key.remove_value(APP);
+            }
+            Err(STARTUP)
         }
-        return Err("Check scribl-flow in Windows Startup apps.");
     }
-    Ok(())
 }
 
 impl Config {
@@ -205,7 +214,12 @@ impl Config {
         Self { prefs, bound }
     }
 
-    pub fn snapshot(&self) -> Settings {
+    pub fn current_settings(&mut self, app: &AppHandle) -> Settings {
+        self.prefs.login = login_enabled(app);
+        self.snapshot()
+    }
+
+    fn snapshot(&self) -> Settings {
         Settings {
             prefs: self.prefs.clone(),
             mac: cfg!(target_os = "macos"),
@@ -216,6 +230,8 @@ impl Config {
 
     pub fn change(&mut self, app: &AppHandle, patch: Patch) -> Result<Settings, &'static str> {
         let rebind = patch.shortcut.is_some();
+        // Login items may change outside of this process while the panel is open.
+        self.prefs.login = login_enabled(app);
         let prefs = self.prefs.patch(patch);
         let key = prefs.validate()?;
         let path = app
