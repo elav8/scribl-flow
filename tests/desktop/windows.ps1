@@ -154,12 +154,21 @@ function Test-StartupSwitch([bool]$enabled) {
   Set-Button $false
   $prefs = Join-Path $env:APPDATA 'com.elav8.scribl-flow\marker.json'
   # Observe only this installation's value on the disposable test user.
-  Wait-Desktop "start with Windows $enabled" {
-    $entry = [Microsoft.Win32.Registry]::GetValue(
-      'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run', 'scribl-flow', $null)
-    $configured = $null -ne $entry -and $entry.Contains($exe)
-    (Test-Path $prefs) -and (Get-Content -Raw $prefs | ConvertFrom-Json).login -eq $enabled -and
-      $configured -eq $enabled -and ($enabled -or $null -eq $entry)
+  $userRun = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
+  $systemRun = 'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run'
+  try {
+    Wait-Desktop "start with Windows $enabled" {
+      $entry = [Microsoft.Win32.Registry]::GetValue($userRun, 'scribl-flow', $null)
+      $configured = $null -ne $entry -and $entry -ieq ('"' + $exe + '"')
+      (Test-Path $prefs) -and (Get-Content -Raw $prefs | ConvertFrom-Json).login -eq $enabled -and
+        $configured -eq $enabled -and ($enabled -or $null -eq $entry)
+    }
+  } finally {
+    $user = $null -ne [Microsoft.Win32.Registry]::GetValue($userRun, 'scribl-flow', $null)
+    $system = $null -ne [Microsoft.Win32.Registry]::GetValue($systemRun, 'scribl-flow', $null)
+    $saved = if (Test-Path $prefs) { (Get-Content -Raw $prefs | ConvertFrom-Json).login } else { 'missing' }
+    Write-Host "Startup state user=$user system=$system saved=$saved"
+    if ($system) { throw 'Start with Windows escaped the current user account' }
   }
 }
 

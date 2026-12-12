@@ -2976,6 +2976,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "windows",
+ "windows-registry",
 ]
 
 [[package]]

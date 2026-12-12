@@ -64,6 +64,8 @@ jobs:
             !src-tauri/target/**/bundle
             !src-tauri/target/**/incremental
           key: desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_ID }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm exec playwright install chromium

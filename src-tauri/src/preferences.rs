@@ -135,6 +135,7 @@ pub struct Settings {
     paste_access: bool,
 }
 
+#[cfg(target_os = "macos")]
 fn login(app: &AppHandle, enabled: bool) -> Result<(), &'static str> {
     let handle = app.autolaunch();
     if enabled {
@@ -145,12 +146,57 @@ fn login(app: &AppHandle, enabled: bool) -> Result<(), &'static str> {
     .map_err(|_| STARTUP)
 }
 
+#[cfg(windows)]
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const APP: &str = "scribl-flow";
+
+fn login_enabled(app: &AppHandle) -> bool {
+    // Restrict Windows startup to this account even on an elevated desktop.
+    // The plug-in's read check also respects Task Manager's startup override.
+    #[cfg(windows)]
+    if windows_registry::CURRENT_USER
+        .open(RUN)
+        .and_then(|key| key.get_string(APP))
+        .is_err()
+    {
+        return false;
+    }
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn login(app: &AppHandle, enabled: bool) -> Result<(), &'static str> {
+    // The plug-in's default writer can register for all users. Only touch
+    // this installation's value in the current user's Run key.
+    let key = windows_registry::CURRENT_USER
+        .create(RUN)
+        .map_err(|_| STARTUP)?;
+    if !enabled {
+        return key.remove_value(APP).map_err(|_| STARTUP);
+    }
+    let exe = std::env::current_exe().map_err(|_| STARTUP)?;
+    let command = format!("\"{}\"", exe.to_str().ok_or(STARTUP)?);
+    let previous = key.get_string(APP).ok();
+    key.set_string(APP, command).map_err(|_| STARTUP)?;
+    if !login_enabled(app) {
+        // Let the OS keep an external Startup apps decision.
+        if let Some(previous) = previous {
+            let _ = key.set_string(APP, previous);
+        } else {
+            let _ = key.remove_value(APP);
+        }
+        return Err("Check scribl-flow in Windows Startup apps.");
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn load(app: &AppHandle) -> Self {
         let path = app.path().app_config_dir().map(|p| p.join("marker.json"));
         let mut prefs = path.map(|p| Preferences::read(&p)).unwrap_or_default();
         // The OS owns this setting, even if changed outside the app.
-        prefs.login = app.autolaunch().is_enabled().unwrap_or(false);
+        prefs.login = login_enabled(app);
         let bound = prefs
             .validate()
             .ok()
