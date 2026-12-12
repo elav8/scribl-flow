@@ -1,0 +1,46 @@
+[data-view=overlay] main.blank { background: #fff }
+#screen, #ink { position: absolute; inset: 0; width: inherit; height: inherit }
+#screen, #point, #guide { pointer-events: none }
+#ink { cursor: crosshair }
+#point {
+  position: absolute; left: 0; top: 0; width: var(--weight); height: var(--weight);
+  background: var(--ink); border-radius: 50%; box-shadow: 0 0 0 1px white, 0 0 0 2px #0005;
+}
+#guide {
+  position: absolute; border: 1px solid #3581ec91; border-radius: 2px;
+  box-shadow: 0 0 0 1px #ffffff63, inset 0 0 0 1px #ffffff63;
+}
+#guide i { position: absolute; width: 10px; height: 10px; border: 0 solid #337fea }
+#guide i:nth-child(1) { left: -1px; top: -1px; border-width: 2px 0 0 2px }
+#guide i:nth-child(2) { right: -1px; top: -1px; border-width: 2px 2px 0 0 }
+#guide i:nth-child(3) { left: -1px; bottom: -1px; border-width: 0 0 2px 2px }
+#guide i:nth-child(4) { right: -1px; bottom: -1px; border-width: 0 2px 2px 0 }
+.tools {
+  display: flex; position: absolute; top: max(18px, env(safe-area-inset-top)); left: max(4px, calc(50% - 195px));
+  padding: 6px; gap: 3px; align-items: center; font-size: 13px; font-weight: 500; border-radius: 15px;
+}
+.tools button { display: grid; place-items: center; min-width: 31px; height: 32px; padding: 0 7px }
+.tools #grip { min-width: 17px; padding: 0; color: var(--muted); cursor: grab; touch-action: none }
+#grip:active { cursor: grabbing }
+#grip svg { stroke-width: 3 }
+.modes { display: flex; background: var(--inset); border-radius: 10px; padding: 3px }
+.modes button { height: 27px; color: var(--muted); padding-inline: 10px }
+.modes button[aria-pressed=true] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px var(--border) }
+#pen { margin-left: 2px }
+#pen span {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--ink); border: 1px solid var(--border);
+}
+.divider { height: 20px; margin: 0 1px; border-left: 1px solid var(--border) }
+.tools #copy, .notice button { background: var(--text); color: var(--surface); padding: 0 12px; font-weight: 600; border-radius: 10px }
+.tools #copy:hover:enabled, .notice button:hover { opacity: .86 }
+.palette { position: absolute; width: 268px; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); padding: 6px 14px 12px }
+.palette.above { top: auto; bottom: calc(100% + 8px) }
+.palette .switch-line { margin-top: 4px }
+.palette .switch-line output { white-space: nowrap }
+.notice { display: flex; gap: 10px; align-items: center; font-size: 13px; position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 9px 12px }
+.notice button { height: 30px }
+@media (max-width: 425px) {
+  .tools { gap: 1px; padding: 3px }
+  .tools button { padding: 0 3px; min-width: 24px }
+  .tools #copy { padding-inline: 6px }
+}

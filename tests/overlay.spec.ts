@@ -1,0 +1,151 @@
+import { expect, test, type Page } from '@playwright/test'
+
+async function setup(page: Page, options: { draw?: boolean; denied?: boolean; delay?: number; scale?: number } = {}) {
+  await page.goto('/tests/harness.html?overlay')
+  await page.waitForFunction(() => window.testApp?.ready)
+  await page.evaluate(async ({ draw = true, denied = false, delay = 0, scale = 1 }) => {
+    const api = window.testApp
+    const width = innerWidth * scale, height = innerHeight * scale
+    const pixels = new Uint8Array(width * height * 4)
+    for (let p = 0; p < pixels.length; p += 4) pixels.set([35, 45, 90, 255], p)
+    api.pixels = pixels
+    api.delay = delay
+    api.rejectCapture = denied
+    await api.gesture({ action: 'start', id: 1, mac: true, draw, width, height, scale,
+                        blank: false, prefs: structuredClone(api.state.prefs) })
+  }, options)
+}
+
+async function drag(page: Page, x: number, y: number, endX: number, endY: number, release = true) {
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(endX, endY, { steps: 16 })
+  if (release) await page.mouse.up()
+}
+
+async function finish(page: Page, id = 1) {
+  await page.evaluate(id => window.testApp.gesture({ action: 'finish', id }), id)
+}
+
+async function inspect(page: Page) {
+  await page.waitForFunction(() => window.testApp.outputs.length > 0)
+  return page.evaluate(async () => {
+    const img = new Image()
+    img.src = window.testApp.outputs[0]!
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    const w = canvas.width = img.naturalWidth, h = canvas.height = img.naturalHeight
+    const c = canvas.getContext('2d')!
+    c.drawImage(img, 0, 0)
+    const data = c.getImageData(0, 0, w, h).data
+    const counts = { red: 0, blue: 0, white: 0, screen: 0, guide: 0, transparent: 0 }
+    const box = [w, h, 0, 0]
+    for (let k = 0; k < data.length; k += 4) {
+      const rgb = (data[k]! << 16) | (data[k+1]! << 8) | data[k+2]!
+      if (data[k+3] !== 255) counts.transparent++
+      if (rgb === 0xed432d) {
+        counts.red++
+        const x = (k / 4) % w, y = Math.floor(k / 4 / w)
+        box[0] = Math.min(x, box[0]!); box[1] = Math.min(y, box[1]!)
+        box[2] = Math.max(x, box[2]!); box[3] = Math.max(y, box[3]!)
+      }
+      if (rgb === 0x207aff) counts.blue++
+      if (rgb === 0xffffff) counts.white++
+      if (rgb === 0x232d5a) counts.screen++
+      if (rgb === 0x337fea) counts.guide++
+    }
+    return { w, h, counts, box, copies: window.testApp.outputs.length }
+  })
+}
+
+test('a quick release includes the tip of an active drag, one crop and no controls', async ({ page }) => {
+  await setup(page, { draw: false })
+  await expect(page.locator('.tools')).toBeHidden()
+  await drag(page, 160, 210, 350, 210, false)
+  const guide = page.locator('#guide')
+  await expect(guide).toBeVisible()
+  await expect.poll(async () => (await guide.boundingBox())?.width).toBe(242)
+  await finish(page)
+  await finish(page)
+  await page.mouse.up()
+  const { w, h, counts, box, copies } = await inspect(page)
+  expect([w,h]).toEqual([242, 52])
+  expect(box).toEqual([25, 24, 216, 27])
+  expect(copies).toBe(1)
+  expect(counts.screen).toBeGreaterThan(10000)
+  expect(counts.guide + counts.transparent + counts.white).toBe(0)
+})
+
+test('screen and blank switch reversibly while preserving marks and crop context', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(() => window.testApp.gesture({ action: 'objects', id: 1, bounds: [[150,150,330,330],[500,150,680,330]] }))
+  await drag(page, 190, 240, 210, 265)
+  const guide = page.locator('#guide')
+  const size = async () => (await guide.boundingBox())!.width
+  expect(await size()).toBe(226)
+  await page.keyboard.press('b')
+  expect(await size()).toBe(72)
+  await page.locator('#use-screen').click()
+  expect(await size()).toBe(226)
+  await page.locator('#pen').click()
+  await page.getByRole('radio', { name: 'Blue' }).check()
+  await page.getByRole('slider').press('End')
+  await drag(page, 275, 235, 496, 255)
+  expect(await size()).toBe(576)
+  await page.locator('#use-blank').click()
+  const last = await size()
+  await finish(page)
+  const { w, counts } = await inspect(page)
+  expect(w).toEqual(last)
+  expect(counts.screen + counts.transparent + counts.guide).toBe(0)
+  expect(counts.red).toBeGreaterThan(20)
+  expect(counts.blue).toBeGreaterThan(2500)
+  expect(counts.white).toBeGreaterThan(9000)
+})
+
+test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {
+  await setup(page, { delay: 300 })
+  await page.mouse.click(200, 183)
+  await finish(page)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.testApp.gesture({ action: 'start', id: 2, draw: true, blank: false,
+    prefs: window.testApp.state.prefs, width: innerWidth, height: innerHeight, scale: 1, mac: true }))
+  await finish(page, 1)
+  await page.waitForTimeout(350)
+  await expect(page.locator('.tools')).toBeVisible()
+  await finish(page, 2)
+  await expect.poll(() => page.evaluate(() => window.testApp.commands.filter(x => x === 'cancel_session').length)).toBe(2)
+  expect(await page.evaluate(() => window.testApp.outputs.length)).toBe(0)
+})
+
+test('denied screen access leaves a white canvas with working undo and clear', async ({ page }) => {
+  await setup(page, { denied: true })
+  await expect(page.locator('#grant')).toBeVisible()
+  await expect(page.locator('#use-screen')).toBeDisabled()
+  await page.mouse.click(291, 206)
+  await page.keyboard.press('Meta+z')
+  await expect(page.locator('#guide')).toBeHidden()
+  await page.mouse.click(210, 180)
+  await page.locator('#erase').click()
+  await expect(page.locator('#guide')).toBeHidden()
+  await page.mouse.click(160, 210)
+  await finish(page)
+  const { w, h, counts } = await inspect(page)
+  expect([w,h]).toEqual([52,52])
+  expect(counts.red).toBeGreaterThan(1)
+  expect(counts.screen).toBe(0)
+  expect(counts.white).toBeGreaterThan(2600)
+})
+
+for (const scale of [1, 1.25, 1.5, 2]) {
+  test(`clips strokes to all four edges at ${scale}× without shrinking pixels`, async ({ page }) => {
+    await setup(page, { scale })
+    await drag(page, 0, 0, 959, 639)
+    await drag(page, 959, 0, 0, 639)
+    await finish(page)
+    const { w, h, counts } = await inspect(page)
+    expect([w,h]).toEqual([960 * scale,640 * scale])
+    expect(counts.transparent + counts.guide).toBe(0)
+    expect(counts.red).toBeGreaterThan(4000 * scale)
+  })
+}

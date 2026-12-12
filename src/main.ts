@@ -1,8 +1,9 @@
 import './base.css'
 import { element } from './model'
 import { settings } from './settings'
+import { overlay } from './overlay'
 
-const view = location.search === '?overlay' ? 'overlay' : 'settings'
-document.documentElement.dataset.view = view
+const drawing = location.search === '?overlay'
+document.documentElement.dataset.view = drawing ? 'overlay' : 'settings'
 const root = element('#app')
-if (view === 'settings') void settings(root)
+void (drawing ? overlay(root) : settings(root))
