@@ -17,6 +17,14 @@ export async function sampleInk(browser, url) {
       return performance.now() - before
     }, scale)
     await page.waitForFunction(() => !document.querySelector('#screen').hidden)
+    // Sample the same composited window at rest. Hosted runners can be
+    // display-rate limited even when the app is doing no work.
+    const baseline = await page.evaluate(async () => {
+      const first = await new Promise(requestAnimationFrame)
+      let last = first
+      for (let i = 0; i < 60; i++) last = await new Promise(requestAnimationFrame)
+      return 60000 / (last - first)
+    })
     await page.mouse.move(620, 500)
     await page.mouse.down()
     const timings = await page.evaluate(async () => {
@@ -48,7 +56,7 @@ export async function sampleInk(browser, url) {
     await page.mouse.up()
     await page.close()
     const round = value => value.toFixed(2)
-    console.log('Browser only', scale+'x', 'dispatch ms', round(setup), 'FPS', round(timings.fps),
+    console.log('Browser only', scale+'x', 'dispatch ms', round(setup), 'idle FPS', round(baseline), 'drawing FPS', round(timings.fps),
       'p95 frame ms', round(timings.p95), 'PNG to test sink ms', round(timings.encode))
   }
 }

@@ -33,6 +33,16 @@ public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect r);
+  public static void PointAtStartup(IntPtr hwnd) {
+    Rect r;
+    if (!GetWindowRect(hwnd, out r) || r.right-r.left < 350 || r.bottom-r.top < 410)
+      throw new InvalidOperationException("Expected a visible settings window");
+    // Center of the start-at-login label in the 360 x 418 pt popover.
+    if (!SetCursorPos((r.left + r.right)/2, r.top + (r.bottom-r.top)*363/418))
+      throw new InvalidOperationException("Cannot position test pointer");
+  }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int field);
@@ -135,6 +145,24 @@ function Test-Crop([bool]$blank, [bool]$twoStrokes) {
   }
 }
 
+function Test-StartupSwitch([bool]$enabled) {
+  if ((Get-ActiveProcess) -ne $app.Id) { throw 'Lost the preferences window' }
+  [DesktopCheck]::PointAtStartup([DesktopCheck]::GetForegroundWindow())
+  Pump-Desktop 80
+  Set-Button $true
+  Pump-Desktop 40
+  Set-Button $false
+  $prefs = Join-Path $env:APPDATA 'com.elav8.scribl-flow\marker.json'
+  # Observe only this installation's value on the disposable test user.
+  Wait-Desktop "start with Windows $enabled" {
+    $entry = [Microsoft.Win32.Registry]::GetValue(
+      'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run', 'scribl-flow', $null)
+    $configured = $null -ne $entry -and $entry.Contains($exe)
+    (Test-Path $prefs) -and (Get-Content -Raw $prefs | ConvertFrom-Json).login -eq $enabled -and
+      $configured -eq $enabled -and ($enabled -or $null -eq $entry)
+  }
+}
+
 function Test-Interruption([string]$name, [uint32]$message, [int]$reason) {
   [Windows.Forms.Clipboard]::SetText($name)
   Send-ChordTap
@@ -227,6 +255,15 @@ try {
     $app = Start-Process -FilePath $exe -PassThru
     Wait-Desktop 'settings on busy shortcut' { (Get-ActiveProcess) -eq $app.Id } 12000
     if ($app.HasExited) { throw 'Shortcut conflict killed the app' }
+    Pump-Desktop 1200
+    Test-StartupSwitch $true
+    $app.Kill()
+    $app.WaitForExit()
+    $app = Start-Process -FilePath $exe -PassThru
+    Wait-Desktop 'settings on restart' { (Get-ActiveProcess) -eq $app.Id } 12000
+    Pump-Desktop 1200
+    Test-StartupSwitch $false
+    Move-Pointer $cx $cy
   } finally {
     if ($null -ne $app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
     if (-not [DesktopCheck]::UnregisterHotKey($form.Handle, 8080)) { throw 'Original binding was lost' }
