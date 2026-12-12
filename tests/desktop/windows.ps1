@@ -9,9 +9,19 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies 'System.Windows.Forms','System.Drawing' -TypeDefinition @'
 using System;
+using System.Windows.Forms;
 using System.Runtime.InteropServices;
+public sealed class DraftEditor : RichTextBox {
+  public int Pastes = 0;
+  public int Returns = 0;
+  protected override void WndProc(ref Message message) {
+    if (message.Msg == 0x302) Pastes++;
+    if (message.Msg == 0x100 && message.WParam.ToInt32() == 13) Returns++;
+    base.WndProc(ref message);
+  }
+}
 public static class DesktopCheck {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -135,9 +145,12 @@ $form.FormBorderStyle = 'None'
 $form.StartPosition = 'Manual'
 $form.Bounds = $screen
 $form.BackColor = [Drawing.Color]::FromArgb(36,94,130)
-$draft = [Windows.Forms.RichTextBox]::new()
+$draft = [DraftEditor]::new()
 $draft.SetBounds(35, 65, 290, 110)
 $form.Controls.Add($draft)
+$other = [DraftEditor]::new()
+$other.SetBounds(350, 65, 290, 110)
+$form.Controls.Add($other)
 $form.Show()
 $form.Activate()
 Move-Pointer $cx $cy
@@ -163,17 +176,18 @@ try {
 
   Start-Chord
   Wait-Desktop 'hold activation' { (Get-ActiveProcess) -eq $app.Id }
-  Pump-Desktop 360
   Draw-Line ($cy - 25) $true
   Draw-Line ($cy + 25) $false
   Stop-Chord
   Wait-Desktop 'hold release copied image' { [Windows.Forms.Clipboard]::ContainsImage() }
   Set-Button $false
-  Test-Crop $false $true
   Wait-Desktop 'restored draft focus' { [DesktopCheck]::GetForegroundWindow() -eq $form.Handle }
-  Pump-Desktop 350
-  Write-Host "Native image inserted $($draft.Rtf.Contains('pict'))"
-  if ($draft.Text.Contains([Environment]::NewLine)) { throw 'Unexpected submission' }
+  Pump-Desktop 480
+  Test-Crop $false $true
+  $inserted = $draft.Rtf.Contains('pict') -or $draft.Rtf.Contains('objdata')
+  $pastes = $draft.Pastes
+  Write-Host "Native image inserted $inserted, paste events $pastes, Returns $($draft.Returns)"
+  if ($draft.Returns -ne 0 -or $draft.Text.Contains([Environment]::NewLine)) { throw 'Unexpected submission' }
 
   [void]$form.Focus()
   [Windows.Forms.Clipboard]::SetText('cancel')
@@ -185,15 +199,48 @@ try {
   Wait-Desktop 'Escape closed overlay' { (Get-ActiveProcess) -ne $app.Id }
   if ([Windows.Forms.Clipboard]::GetText() -ne 'cancel') { throw 'Cancel changed the clipboard' }
 
-  Send-ChordTap
+  Start-Chord
+  Pump-Desktop 45
+  Set-Key 32 $false
+  Pump-Desktop 255
+  Set-Key 16 $false
+  Set-Key 17 $false
   Wait-Desktop 'second draw activation' { (Get-ActiveProcess) -eq $app.Id }
   Pump-Desktop 260
   Send-KeyTap 66
   Pump-Desktop 90
   Draw-Line $cy $true
   Send-ChordTap
+  Pump-Desktop 400
   Test-Crop $true $false
   Wait-Desktop 'second tap closed overlay' { (Get-ActiveProcess) -ne $app.Id }
+  if (-not $inserted -or $pastes -ne 1) { throw 'First drawing did not paste an image exactly once' }
+  if ($draft.Pastes -ne 2 -or $other.Pastes -ne 0) { throw 'Wrong delivery count after second tap' }
+
+  [Windows.Forms.Clipboard]::SetText('changed draft')
+  Send-ChordTap
+  Wait-Desktop 'switch test activation' { (Get-ActiveProcess) -eq $app.Id }
+  Draw-Line $cy $true
+  # Change the focused control on restore, before the app can deliver.
+  $form.Add_Activated({ [void]$other.Focus() })
+  Send-ChordTap
+  Wait-Desktop 'draft switch copy' { [Windows.Forms.Clipboard]::ContainsImage() }
+  Pump-Desktop 420
+  if (-not $other.Focused -or $draft.Pastes -ne 2 -or $other.Pastes -ne 0) { throw 'Paste crossed drafts' }
+  Test-Crop $false $false
+
+  [Windows.Forms.Clipboard]::SetText('before replacement')
+  Send-ChordTap
+  Wait-Desktop 'clipboard replacement activation' { (Get-ActiveProcess) -eq $app.Id }
+  Draw-Line $cy $true
+  Start-Chord
+  Wait-Desktop 'copy while held' { [Windows.Forms.Clipboard]::ContainsImage() }
+  [Windows.Forms.Clipboard]::SetText('newer clipboard')
+  Stop-Chord
+  Pump-Desktop 420
+  if ($other.Pastes -ne 0 -or [Windows.Forms.Clipboard]::GetText() -ne 'newer clipboard') {
+    throw 'Stale clipboard was delivered'
+  }
   Write-Host 'Native Windows drawing tests passed.'
 } finally {
   Set-Button $false

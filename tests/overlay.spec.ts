@@ -177,6 +177,18 @@ test('B switches a quick sketch even with shortcut modifiers down', async ({ pag
   expect(counts.screen).toBe(0)
 })
 
+test('keyboard actions work when a device sends the character without a scan code', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key:'B'})))
+  await expect(page.locator('#use-blank')).toHaveAttribute('aria-pressed', 'true')
+  await page.mouse.click(301, 133)
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true})))
+  await expect(page.locator('#guide')).toBeHidden()
+  await page.mouse.click(360, 180)
+  await finish(page)
+  expect((await inspect(page)).counts.screen).toBe(0)
+})
+
 test('empty and canceled sessions leave delivery alone even after a slow frame', async ({ page }) => {
   await setup(page, { delay: 300 })
   await page.mouse.click(200, 183)

@@ -68,6 +68,8 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install chromium
       - run: pnpm test
+      - name: Measure local crops and rendering
+        run: pnpm bench
       - name: Native checks
         working-directory: src-tauri
         shell: bash

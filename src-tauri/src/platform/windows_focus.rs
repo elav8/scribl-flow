@@ -4,7 +4,7 @@ use super::windows::{foreground, released, Origin};
 use ::windows::{
     core::{IUnknown, Interface},
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -27,8 +27,13 @@ pub struct Draft {
     origin: Origin,
     focus: isize,
     element_pid: u32,
-    runtime_id: Vec<i32>,
-    native: bool,
+    control: Control,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Control {
+    RichEdit { thread: u32, class: String },
+    Browser { runtime_id: Vec<i32> },
 }
 
 struct ComGuard;
@@ -146,14 +151,60 @@ fn web_draft(host: &str, role: &str, props: &str) -> bool {
     multiline
 }
 
+fn message(hwnd: HWND, msg: u32) -> Option<usize> {
+    let mut result = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            msg,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            100,
+            Some(&mut result),
+        )
+    };
+    (ok.0 != 0).then_some(result)
+}
+
+// A native Rich Edit has a dedicated child HWND. Match the control, host,
+// thread and class at both ends without waiting for a UI Automation provider.
+fn native(origin: Origin, hwnd: HWND, class: String) -> Option<Draft> {
+    const EM_GETPASSWORDCHAR: u32 = 0x00d2;
+    let mut pid = 0;
+    let mut bounds = RECT::default();
+    let thread = unsafe {
+        GetWindowRect(hwnd, &mut bounds).ok()?;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid))
+    };
+    if thread == 0
+        || pid != origin.1
+        || bounds.right.saturating_sub(bounds.left) < 16
+        || bounds.bottom.saturating_sub(bounds.top) < 12
+        || message(hwnd, EM_GETPASSWORDCHAR)? != 0
+        || focused_hwnd(origin)? != hwnd
+        || foreground() != origin
+    {
+        return None;
+    }
+    Some(Draft {
+        origin,
+        focus: hwnd.0 as isize,
+        element_pid: pid,
+        control: Control::RichEdit { thread, class },
+    })
+}
+
 pub fn current() -> Option<Draft> {
     let origin = foreground();
     let focus = focused_hwnd(origin)?;
     let root = HWND(origin.0 as *mut _);
-    let native = rich_edit(&class(focus)?, unsafe { GetWindowLongW(focus, GWL_STYLE) }
-        as u32);
+    let name = class(focus)?;
+    if rich_edit(&name, unsafe { GetWindowLongW(focus, GWL_STYLE) } as u32) {
+        return native(origin, focus, name);
+    }
     let host = class(root)?;
-    if !native && !host.starts_with("chrome_widgetwin_") {
+    if !host.starts_with("chrome_widgetwin_") {
         return None;
     }
     unsafe {
@@ -183,11 +234,7 @@ pub fn current() -> Option<Draft> {
         }
         let id = runtime_id(&element)?;
         let handle = element.CurrentNativeWindowHandle().ok()?;
-        if native {
-            if handle != focus {
-                return None;
-            }
-        } else if !web_draft(
+        if !web_draft(
             &host,
             &element.CurrentAriaRole().ok()?.to_string(),
             &element.CurrentAriaProperties().ok()?.to_string(),
@@ -197,8 +244,7 @@ pub fn current() -> Option<Draft> {
         {
             return None;
         }
-        // Win32 styles prove writability for a native rich edit. A browser
-        // provider must affirm writability on the focused element itself.
+        // Require positive proof of writability on the focused web element itself.
         if let Ok(pattern) = element.GetCurrentPattern(UIA_ValuePatternId) {
             if pattern
                 .cast::<IUIAutomationValuePattern>()
@@ -209,7 +255,7 @@ pub fn current() -> Option<Draft> {
             {
                 return None;
             }
-        } else if !native {
+        } else {
             let text: IUIAutomationTextPattern = element
                 .GetCurrentPattern(UIA_TextPatternId)
                 .ok()?
@@ -231,8 +277,7 @@ pub fn current() -> Option<Draft> {
             origin,
             focus: focus.0 as isize,
             element_pid,
-            runtime_id: id,
-            native,
+            control: Control::Browser { runtime_id: id },
         })
     }
 }
@@ -248,6 +293,11 @@ fn ready(draft: &Draft, sequence: u32, binding: &str) -> bool {
 pub fn paste_if_unchanged(draft: &Draft, sequence: u32, binding: &str) -> bool {
     if !ready(draft, sequence, binding) || current().as_ref() != Some(draft) {
         return false;
+    }
+    if matches!(draft.control, Control::RichEdit { .. }) {
+        // Address only the verified control. Never redirect to another foreground window.
+        return ready(draft, sequence, binding)
+            && message(HWND(draft.focus as *mut _), WM_PASTE).is_some();
     }
     let key = |w_vk, flags| INPUT {
         r#type: INPUT_KEYBOARD,

@@ -276,11 +276,13 @@ export async function overlay(root: HTMLElement) {
     if (!sheet || e.repeat) return
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return }
     if (sheet.done) return
-    if (e.code === 'KeyB' && (!sheet.draw || (!e.altKey && !e.metaKey && !e.ctrlKey))) {
+    // Some WebView2 keyboards provide a character without a physical scan code.
+    const key = e.key.toLowerCase()
+    if ((e.code === 'KeyB' || key === 'b') && (!sheet.draw || (!e.altKey && !e.metaKey && !e.ctrlKey))) {
       e.preventDefault()
       choose(!sheet.blank)
     }
-    if (e.code === 'KeyZ' && (sheet.mac ? e.metaKey : e.ctrlKey)) {
+    if ((e.code === 'KeyZ' || key === 'z') && (sheet.mac ? e.metaKey : e.ctrlKey)) {
       e.preventDefault()
       paper.undo()
     }
